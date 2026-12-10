@@ -26,8 +26,16 @@ export interface OpenAiCompatibleProviderSettings {
   extraRequestFields?: Record<string, unknown>;
   extraHeaders?: Record<string, string>;
   timeoutMilliseconds?: number;
+  /**
+   * When the service says "too many requests, retry in N seconds" and N is at most this long, wait and
+   * retry once instead of failing. Free plans have per-minute token limits that a multi-step reply can
+   * hit. Longer waits (for example a daily limit) fail straight away so the fallback can answer. 0 = never wait.
+   */
+  maximumRateLimitWaitMilliseconds?: number;
   /** Tests pass a fake. Production uses the global fetch. */
   fetchImplementation?: typeof fetch;
+  /** Tests pass a fake clock. Production waits for real. */
+  sleep?: (milliseconds: number) => Promise<void>;
 }
 
 /** A failed call to one AI service. The message never contains the API key. */
@@ -266,6 +274,25 @@ export function fromChatCompletionResponse(body: ChatCompletionResponseBody, set
   } as unknown as LlmResponse;
 }
 
+/**
+ * How long a 429 response asks us to wait, in milliseconds, or null when it doesn't say.
+ * Groq sends a retry-after header in seconds. Some services only write "try again in 7.66s" in the message.
+ */
+export function rateLimitWaitMilliseconds(retryAfterHeader: string | null, errorMessage: string): number | null {
+  if (retryAfterHeader !== null && retryAfterHeader.trim() !== "") {
+    const seconds = Number(retryAfterHeader.trim());
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  }
+  const match = /try again in (?:(\d+)m)?(\d+(?:\.\d+)?)(ms|s)\b/i.exec(errorMessage);
+  if (!match) return null;
+  const minutes = match[1] ? Number(match[1]) : 0;
+  const amount = Number(match[2]);
+  const unitMilliseconds = match[3]!.toLowerCase() === "ms" ? 1 : 1000;
+  return Math.ceil(minutes * 60_000 + amount * unitMilliseconds);
+}
+
+const realSleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
+
 /** fetch hides the real reason (DNS, refused connection, timeout) in error.cause, so include it. */
 function describeNetworkError(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
@@ -292,27 +319,45 @@ async function readErrorDetail(response: Response): Promise<string> {
   return (rawBody.trim() || response.statusText || "request failed").slice(0, MAXIMUM_ERROR_DETAIL_LENGTH);
 }
 
+/** Extra time added to the service's own wait estimate, so the retry lands after the window has reset. */
+const RATE_LIMIT_WAIT_MARGIN_MILLISECONDS = 500;
+
 export function createOpenAiCompatibleLlmClient(settings: OpenAiCompatibleProviderSettings): LlmClient {
   const fetchImplementation = settings.fetchImplementation ?? fetch;
+  const sleep = settings.sleep ?? realSleep;
+  const maximumWait = settings.maximumRateLimitWaitMilliseconds ?? 0;
   const endpoint = `${settings.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+
+  async function send(requestBody: Record<string, unknown>): Promise<Response> {
+    try {
+      return await fetchImplementation(endpoint, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${settings.apiKey}`,
+          ...(settings.extraHeaders ?? {}),
+        },
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(settings.timeoutMilliseconds ?? DEFAULT_TIMEOUT_MILLISECONDS),
+      });
+    } catch (error) {
+      throw new LlmProviderError(settings.providerName, null, `could not reach the service (${describeNetworkError(error)})`.slice(0, MAXIMUM_ERROR_DETAIL_LENGTH));
+    }
+  }
 
   return {
     async createMessage(request) {
       const requestBody = buildChatCompletionRequestBody(request, settings);
-      let response: Response;
-      try {
-        response = await fetchImplementation(endpoint, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${settings.apiKey}`,
-            ...(settings.extraHeaders ?? {}),
-          },
-          body: JSON.stringify(requestBody),
-          signal: AbortSignal.timeout(settings.timeoutMilliseconds ?? DEFAULT_TIMEOUT_MILLISECONDS),
-        });
-      } catch (error) {
-        throw new LlmProviderError(settings.providerName, null, `could not reach the service (${describeNetworkError(error)})`.slice(0, MAXIMUM_ERROR_DETAIL_LENGTH));
+      let response = await send(requestBody);
+
+      if (response.status === 429 && maximumWait > 0) {
+        const detail = await readErrorDetail(response);
+        const wait = rateLimitWaitMilliseconds(response.headers.get("retry-after"), detail);
+        if (wait === null || wait > maximumWait) {
+          throw new LlmProviderError(settings.providerName, 429, detail);
+        }
+        await sleep(wait + RATE_LIMIT_WAIT_MARGIN_MILLISECONDS);
+        response = await send(requestBody);
       }
 
       if (!response.ok) {

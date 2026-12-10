@@ -12,8 +12,16 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
  * and one bot call already sends about 3,000 to 6,000 tokens of instructions and conversation.
  * A WhatsApp reply needs far less than these caps.
  */
-const GROQ_MAXIMUM_OUTPUT_TOKENS = 1536;
+const GROQ_MAXIMUM_OUTPUT_TOKENS = 1024;
 const OPENROUTER_MAXIMUM_OUTPUT_TOKENS = 2048;
+
+/**
+ * A reply that needs 2 or 3 AI calls can go over Groq's per-minute token limit. Groq then says how
+ * many seconds to wait. Waits up to these limits are worth it, because the fallback's free daily
+ * quota is small. Longer waits (daily limit reached) go straight to the fallback.
+ */
+const GROQ_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS = 30_000;
+const OPENROUTER_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS = 10_000;
 
 export const API_KEY_VARIABLE_NAMES: Record<AiProviderName, string> = {
   anthropic: "ANTHROPIC_API_KEY",
@@ -58,6 +66,7 @@ export function buildAiProviderClient(config: AppConfig, provider: AiProviderNam
         model: config.groq.model,
         outputTokenLimitField: "max_completion_tokens",
         maximumOutputTokens: GROQ_MAXIMUM_OUTPUT_TOKENS,
+        maximumRateLimitWaitMilliseconds: GROQ_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS,
         // gpt-oss models accept low / medium / high. Low keeps hidden reasoning short, which saves tokens and time.
         extraRequestFields: isGptOssModel ? { reasoning_effort: "low" } : {},
         fetchImplementation: options.fetchImplementation,
@@ -75,6 +84,7 @@ export function buildAiProviderClient(config: AppConfig, provider: AiProviderNam
       model: config.openRouter.model,
       outputTokenLimitField: "max_tokens",
       maximumOutputTokens: OPENROUTER_MAXIMUM_OUTPUT_TOKENS,
+      maximumRateLimitWaitMilliseconds: OPENROUTER_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS,
       // "deny" = only use providers that don't store or train on the chats.
       extraRequestFields: { provider: { data_collection: config.openRouter.dataCollection } },
       extraHeaders: {

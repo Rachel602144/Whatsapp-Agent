@@ -8,6 +8,7 @@ import {
   fromChatCompletionResponse,
   LlmProviderError,
   parseToolArguments,
+  rateLimitWaitMilliseconds,
   removeReasoningText,
   sanitizeToolCallId,
   toChatMessages,
@@ -221,6 +222,57 @@ describe("HTTP client", () => {
     expect((failure as Error).message).not.toContain("gsk_test_key");
   });
 
+  it("waits and retries once when the service asks for a short pause", async () => {
+    let calls = 0;
+    const fake = fakeFetch(() => {
+      calls += 1;
+      return calls === 1
+        ? Response.json({ error: { message: "Rate limit reached on tokens per minute" } }, { status: 429, headers: { "retry-after": "2" } })
+        : Response.json({ choices: [{ message: { content: "Done after waiting" }, finish_reason: "stop" }] });
+    });
+    const sleeps: number[] = [];
+    const client = createOpenAiCompatibleLlmClient({
+      ...providerSettings,
+      maximumRateLimitWaitMilliseconds: 30_000,
+      fetchImplementation: fake.implementation,
+      sleep: async (milliseconds) => {
+        sleeps.push(milliseconds);
+      },
+    });
+    const response = await client.createMessage(conversationRequest());
+    expect(response.content[0]).toMatchObject({ text: "Done after waiting" });
+    expect(fake.calls).toHaveLength(2);
+    expect(sleeps).toEqual([2500]);
+    expect(fake.calls[1]!.init.body).toBe(fake.calls[0]!.init.body);
+  });
+
+  it("fails straight away when the wait is too long, and retries only once", async () => {
+    const sleeps: number[] = [];
+    const recordSleep = async (milliseconds: number) => {
+      sleeps.push(milliseconds);
+    };
+
+    const dailyLimit = fakeFetch(() => Response.json({ error: { message: "Rate limit reached on requests per day" } }, { status: 429, headers: { "retry-after": "3600" } }));
+    const tooLong = createOpenAiCompatibleLlmClient({ ...providerSettings, maximumRateLimitWaitMilliseconds: 30_000, fetchImplementation: dailyLimit.implementation, sleep: recordSleep });
+    await expect(tooLong.createMessage(conversationRequest())).rejects.toThrow("groq (HTTP 429): Rate limit reached on requests per day");
+    expect(dailyLimit.calls).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+
+    const alwaysLimited = fakeFetch(() => Response.json({ error: { message: "Please try again in 1.5s." } }, { status: 429 }));
+    const once = createOpenAiCompatibleLlmClient({ ...providerSettings, maximumRateLimitWaitMilliseconds: 30_000, fetchImplementation: alwaysLimited.implementation, sleep: recordSleep });
+    await expect(once.createMessage(conversationRequest())).rejects.toThrow(/HTTP 429/);
+    expect(alwaysLimited.calls).toHaveLength(2);
+    expect(sleeps).toEqual([2000]);
+  });
+
+  it("reads the wait from the retry-after header or from the message", () => {
+    expect(rateLimitWaitMilliseconds("7.66", "")).toBe(7660);
+    expect(rateLimitWaitMilliseconds(null, "Please try again in 7.66s. Need more tokens?")).toBe(7660);
+    expect(rateLimitWaitMilliseconds("", "Please try again in 2m59.56s.")).toBe(179_560);
+    expect(rateLimitWaitMilliseconds(null, "try again in 450ms")).toBe(450);
+    expect(rateLimitWaitMilliseconds(null, "Rate limit exceeded")).toBeNull();
+  });
+
   it("reports network failures and invalid JSON", async () => {
     const offline = fakeFetch(() => {
       throw new TypeError("fetch failed");
@@ -319,7 +371,7 @@ describe("AI configuration", () => {
 
     const [groqCall, openRouterCall] = sentBodies;
     expect(groqCall!.url).toBe("https://api.groq.com/openai/v1/chat/completions");
-    expect(groqCall!.body).toMatchObject({ model: "openai/gpt-oss-120b", reasoning_effort: "low", max_completion_tokens: 1536 });
+    expect(groqCall!.body).toMatchObject({ model: "openai/gpt-oss-120b", reasoning_effort: "low", max_completion_tokens: 1024 });
     expect(openRouterCall!.url).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(openRouterCall!.body).toMatchObject({ model: "google/gemma-4-31b-it:free", max_tokens: 2048, provider: { data_collection: "deny" } });
     expect(openRouterCall!.headers["HTTP-Referer"]).toBe("https://bot.example.com");
