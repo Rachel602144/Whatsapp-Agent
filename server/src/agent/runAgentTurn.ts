@@ -1,11 +1,12 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { AppContext } from "../appContext.js";
-import { listBookingsForContact, listRecentQuotesForContact } from "../domain/bookings.js";
+import type { Quote } from "../domain/bookings.js";
+import { findQuoteForContact, listBookingsForContact, listRecentQuotesForContact } from "../domain/bookings.js";
 import type { Catalog } from "../domain/catalog.js";
 import { loadCatalog } from "../domain/catalog.js";
 import type { Contact } from "../domain/contacts.js";
 import { findContactById, incrementFollowUpsSent, openHandoff } from "../domain/contacts.js";
-import { isWithinCustomerServiceWindow, moveOutOfQuietHours } from "../domain/dates.js";
+import { isWithinCustomerServiceWindow, moveOutOfQuietHours, todayInResortTimeZone } from "../domain/dates.js";
 import type { StoredMessage } from "../domain/messages.js";
 import { listRecentMessages } from "../domain/messages.js";
 import type { ResortSettings } from "../domain/settings.js";
@@ -15,6 +16,7 @@ import { raiseTeamAlert } from "../domain/teamAlerts.js";
 import { cancelPendingJobs, enqueueJob } from "../jobs/jobQueue.js";
 import { fallBackToPaymentLink } from "../payments/paymentService.js";
 import { sendMessageToContact, sendTextToContact } from "../whatsapp/sender.js";
+import { describeQuoteForGuest, detectPriceRequest } from "./priceRequest.js";
 import { buildDynamicSystemPrompt, buildStableSystemPrompt, type GuestStateForPrompt } from "./systemPrompt.js";
 import { agentTools } from "./toolDefinitions.js";
 import type { PendingAction, QueuedGuestMessage, ToolExecutionContext } from "./toolExecutor.js";
@@ -104,6 +106,65 @@ interface ConversationResult {
   pendingActions: PendingAction[];
 }
 
+/** A guest message asking for a lower price, and the quote it applies to. */
+interface PriceRequestForTurn {
+  quote: Quote;
+  requestedTotalRupees: number | null;
+}
+
+/** Everything the guest wrote since the bot or staff last replied. */
+function latestGuestText(history: readonly StoredMessage[]): string {
+  const lastOutboundIndex = history.findLastIndex((message) => message.direction === "outbound");
+  return history
+    .slice(lastOutboundIndex + 1)
+    .filter((message) => message.direction === "inbound")
+    .map((message) => message.bodyText)
+    .join("\n");
+}
+
+/** The guest's latest quote, if it can still be negotiated: not booked yet, and not for a date that has passed. */
+async function findQuoteOpenForNegotiation(app: AppContext, contactId: number): Promise<Quote | null> {
+  const [latestQuote] = await listRecentQuotesForContact(app.database, contactId, 1);
+  if (!latestQuote) return null;
+  const today = todayInResortTimeZone(app.clock());
+  const startDate = latestQuote.quoteKind === "room_stay" ? latestQuote.checkInDate : latestQuote.eventDate;
+  if (!startDate || startDate < today) return null;
+  const bookings = await listBookingsForContact(app.database, contactId);
+  const alreadyBooked = bookings.some(
+    (booking) => booking.quoteId === latestQuote.id && ["held", "payment_received", "confirmed"].includes(booking.status),
+  );
+  return alreadyBooked ? null : latestQuote;
+}
+
+function priceRequestNote(quote: Quote, negotiationResultJson: string): string {
+  return [
+    "PRICE REQUEST ALREADY HANDLED",
+    `The guest's latest message asks for a lower price on quote #${quote.id}. The booking system has already run respond_to_price_negotiation for it. Result:`,
+    negotiationResultJson,
+    "Tell the guest exactly this outcome, with offer_formatted as the price, following its guidance. Do not call respond_to_price_negotiation again for this message. Do not create a new quote with other dates, rooms or guest counts to reach the guest's number.",
+  ].join("\n");
+}
+
+/** Fact lines for every quote this reply created or re-priced, in the order they were touched. */
+async function describeTouchedQuotes(app: AppContext, catalog: Catalog, contactId: number, quoteIds: readonly number[]): Promise<string[]> {
+  const roomTypeNames = new Map(catalog.roomTypes.map((roomType) => [roomType.id, roomType.name]));
+  const spaceNames = new Map(catalog.eventSpaces.map((space) => [space.id, space.name]));
+  const packageNames = new Map(catalog.cateringPackages.map((pack) => [pack.id, pack.name]));
+  const lines: string[] = [];
+  for (const quoteId of new Set(quoteIds)) {
+    const quote = await findQuoteForContact(app.database, quoteId, contactId);
+    if (!quote) continue;
+    lines.push(
+      describeQuoteForGuest(quote, {
+        roomTypeName: quote.roomTypeId ? roomTypeNames.get(quote.roomTypeId) : undefined,
+        eventSpaceName: quote.eventSpaceId ? spaceNames.get(quote.eventSpaceId) : undefined,
+        cateringPackageName: quote.cateringPackageId ? packageNames.get(quote.cateringPackageId) : undefined,
+      }),
+    );
+  }
+  return lines;
+}
+
 /** The tool-use loop: call the model, run the tools it asks for, send back the results, until it answers. */
 async function runModelConversation(
   app: AppContext,
@@ -114,6 +175,7 @@ async function runModelConversation(
   dynamicPrompt: string,
   executionMode: ToolExecutionContext["executionMode"],
   allowTools: boolean,
+  priceRequest: PriceRequestForTurn | null,
 ): Promise<ConversationResult> {
   if (!app.llmClient) throw new Error("No AI service has a key, so the bot cannot reply.");
   const toolContext: ToolExecutionContext = {
@@ -124,11 +186,32 @@ async function runModelConversation(
     executionMode,
     queuedGuestMessages: [],
     pendingActions: [],
+    quotesTouched: [],
+    negotiationResultsByQuoteId: new Map(),
   };
   const system: Anthropic.Messages.TextBlockParam[] = [
     { type: "text", text: buildStableSystemPrompt(settings, catalog), cache_control: { type: "ephemeral" } },
     { type: "text", text: dynamicPrompt },
   ];
+
+  // The booking system, not the AI, decides counter offers. The AI only puts the result into words.
+  if (priceRequest) {
+    const negotiation = await executeAgentTool(
+      "respond_to_price_negotiation",
+      {
+        quote_id: priceRequest.quote.id,
+        ...(priceRequest.requestedTotalRupees !== null ? { guest_requested_total_rupees: priceRequest.requestedTotalRupees } : {}),
+      },
+      toolContext,
+    );
+    if (!negotiation.isError) system.push({ type: "text", text: priceRequestNote(priceRequest.quote, negotiation.content) });
+  }
+
+  const finishReply = async (modelText: string): Promise<ConversationResult> => {
+    const factLines = await describeTouchedQuotes(app, catalog, contact.id, toolContext.quotesTouched ?? []);
+    const replyText = [modelText.trim(), factLines.join("\n")].filter((part) => part !== "").join("\n\n");
+    return { replyText, queuedGuestMessages: toolContext.queuedGuestMessages, pendingActions: toolContext.pendingActions };
+  };
   const messages: MessageParam[] = [...transcript];
   let lastNonEmptyText = "";
 
@@ -159,11 +242,7 @@ async function runModelConversation(
 
     if (response.stop_reason === "end_turn" || response.stop_reason === "stop_sequence") {
       // The model sometimes writes its reply before a tool call and ends with no text, so keep the last text it wrote.
-      return {
-        replyText: text || lastNonEmptyText,
-        queuedGuestMessages: toolContext.queuedGuestMessages,
-        pendingActions: toolContext.pendingActions,
-      };
+      return finishReply(text || lastNonEmptyText);
     }
     throw new Error(`The model stopped unexpectedly (${response.stop_reason ?? "no stop reason"}).`);
   }
@@ -291,9 +370,26 @@ export async function runAgentTurn(app: AppContext, contactId: number, trigger: 
   const dynamicPrompt = buildDynamicSystemPrompt(app.clock(), guestState, trigger.kind === "follow_up" ? trigger.hoursSinceLastGuestMessage : null);
   const executionMode = mode === "autopilot" ? "execute" : "queue_for_approval";
 
+  let priceRequest: PriceRequestForTurn | null = null;
+  if (trigger.kind === "reply") {
+    const quote = await findQuoteOpenForNegotiation(app, contact.id);
+    const detected = quote ? detectPriceRequest(latestGuestText(history), quote.offeredTotalRupees) : null;
+    if (quote && detected) priceRequest = { quote, requestedTotalRupees: detected.requestedTotalRupees };
+  }
+
   let conversation: ConversationResult;
   try {
-    conversation = await runModelConversation(app, settings, catalog, contact, transcript, dynamicPrompt, executionMode, trigger.kind === "reply");
+    conversation = await runModelConversation(
+      app,
+      settings,
+      catalog,
+      contact,
+      transcript,
+      dynamicPrompt,
+      executionMode,
+      trigger.kind === "reply",
+      priceRequest,
+    );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     app.logger.error("Agent turn failed", { contactId, error });

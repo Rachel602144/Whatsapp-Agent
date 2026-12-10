@@ -76,7 +76,7 @@ function DraftCard({ draft, onDone }: { draft: Draft; onDone: () => Promise<void
   return (
     <div className="draft-card">
       <div className="draft-header">
-        <strong>✍️ Drafted by Claude{draft.kind === "follow_up" ? " (follow-up)" : ""}</strong>
+        <strong>✍️ Drafted by the bot{draft.kind === "follow_up" ? " (follow-up)" : ""}</strong>
         <span className="muted small">{formatDateTime(draft.createdAt)}</span>
       </div>
       <textarea value={text} onChange={(event) => setText(event.target.value)} rows={Math.min(8, Math.max(3, text.split("\n").length + 1))} />

@@ -54,6 +54,13 @@ export interface ToolExecutionContext {
   executionMode: "execute" | "queue_for_approval";
   queuedGuestMessages: QueuedGuestMessage[];
   pendingActions: PendingAction[];
+  /** Quotes created or re-priced during this reply. Their facts are added to the reply by code, not by the AI. */
+  quotesTouched?: number[];
+  /**
+   * Negotiation results already decided for this reply, by quote. A second call for the same quote returns
+   * the same answer, so one guest message can never trigger two concessions.
+   */
+  negotiationResultsByQuoteId?: Map<number, ToolResult>;
 }
 
 export interface ToolResult {
@@ -224,6 +231,7 @@ async function createRoomQuoteTool(rawInput: unknown, context: ToolExecutionCont
     negotiationPolicy: negotiationPolicy(context.settings),
   });
   if (!created.ok) return failure(created.reason);
+  context.quotesTouched?.push(created.quote.id);
   await advanceLeadStage(context.app.database, context.contact.id, "quoted");
   const advance = computeAdvanceAmount("room_stay", created.quote.offeredTotalRupees, context.settings.payments);
   return success({
@@ -289,6 +297,7 @@ async function createEventQuoteTool(rawInput: unknown, context: ToolExecutionCon
     negotiationPolicy: negotiationPolicy(context.settings),
   });
   if (!created.ok) return failure(created.reason);
+  context.quotesTouched?.push(created.quote.id);
   await advanceLeadStage(context.app.database, context.contact.id, "quoted");
   return success({
     quote_id: created.quote.id,
@@ -304,6 +313,9 @@ async function createEventQuoteTool(rawInput: unknown, context: ToolExecutionCon
 
 async function respondToPriceNegotiation(rawInput: unknown, context: ToolExecutionContext): Promise<ToolResult> {
   const input = negotiationSchema.parse(rawInput);
+  const alreadyDecided = context.negotiationResultsByQuoteId?.get(input.quote_id);
+  if (alreadyDecided) return alreadyDecided;
+
   const result = await context.app.database.withTransaction((transaction) =>
     applyNegotiationStep(transaction, input.quote_id, context.contact.id, negotiationPolicy(context.settings), input.guest_requested_total_rupees),
   );
@@ -311,7 +323,7 @@ async function respondToPriceNegotiation(rawInput: unknown, context: ToolExecuti
   await advanceLeadStage(context.app.database, context.contact.id, "negotiating");
   const offer = formatRupees(result.decision.newOfferedTotalRupees);
   const perks = context.settings.negotiation.perksBotMayOffer;
-  return success({
+  const toolResult = success({
     outcome: result.decision.outcome,
     offer_total_rupees: result.decision.newOfferedTotalRupees,
     offer_formatted: offer,
@@ -320,6 +332,9 @@ async function respondToPriceNegotiation(rawInput: unknown, context: ToolExecuti
     perks_you_may_offer: perks,
     pay_today_perk: context.settings.negotiation.payTodayPerk || null,
   });
+  context.negotiationResultsByQuoteId?.set(input.quote_id, toolResult);
+  context.quotesTouched?.push(input.quote_id);
+  return toolResult;
 }
 
 async function createBookingHoldAndRequestPayment(rawInput: unknown, context: ToolExecutionContext): Promise<ToolResult> {
