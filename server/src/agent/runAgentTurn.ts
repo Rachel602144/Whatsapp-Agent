@@ -1,0 +1,334 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import type { AppContext } from "../appContext.js";
+import { listBookingsForContact, listRecentQuotesForContact } from "../domain/bookings.js";
+import type { Catalog } from "../domain/catalog.js";
+import { loadCatalog } from "../domain/catalog.js";
+import type { Contact } from "../domain/contacts.js";
+import { findContactById, incrementFollowUpsSent, openHandoff } from "../domain/contacts.js";
+import { isWithinCustomerServiceWindow, moveOutOfQuietHours } from "../domain/dates.js";
+import type { StoredMessage } from "../domain/messages.js";
+import { listRecentMessages } from "../domain/messages.js";
+import type { ResortSettings } from "../domain/settings.js";
+import { effectiveAutomationMode, loadSettings } from "../domain/settings.js";
+import { listOpenVisitsForContact } from "../domain/siteVisits.js";
+import { raiseTeamAlert } from "../domain/teamAlerts.js";
+import { cancelPendingJobs, enqueueJob } from "../jobs/jobQueue.js";
+import { fallBackToPaymentLink } from "../payments/paymentService.js";
+import { sendMessageToContact, sendTextToContact } from "../whatsapp/sender.js";
+import { buildDynamicSystemPrompt, buildStableSystemPrompt, type GuestStateForPrompt } from "./systemPrompt.js";
+import { agentTools } from "./toolDefinitions.js";
+import type { PendingAction, QueuedGuestMessage, ToolExecutionContext } from "./toolExecutor.js";
+import { executeAgentTool } from "./toolExecutor.js";
+
+export type AgentTrigger = { kind: "reply" } | { kind: "follow_up"; hoursSinceLastGuestMessage: number };
+
+export type AgentTurnOutcome =
+  | { kind: "skipped"; reason: string }
+  | { kind: "sent"; messagesSent: number; messagesFailed: number }
+  | { kind: "drafted"; draftId: number }
+  | { kind: "failed"; reason: string };
+
+const TRANSCRIPT_MESSAGE_LIMIT = 40;
+const MAXIMUM_TOOL_ROUNDS = 8;
+const NO_FOLLOW_UP_MARKER = "NO_FOLLOW_UP";
+
+type MessageParam = Anthropic.Messages.MessageParam;
+
+/** Turns the stored WhatsApp history into alternating user/assistant turns for the model. */
+export function buildTranscript(messages: readonly StoredMessage[]): MessageParam[] {
+  const turns: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const message of messages) {
+    if (message.direction === "outbound" && message.deliveryStatus === "failed") continue;
+    const role = message.direction === "inbound" ? "user" : "assistant";
+    const text =
+      message.author === "staff"
+        ? `[Sent by resort staff] ${message.bodyText}`
+        : message.author === "system"
+          ? `[Automatic message] ${message.bodyText}`
+          : message.bodyText;
+    if (!text.trim()) continue;
+    const previous = turns.at(-1);
+    if (previous && previous.role === role) {
+      previous.text = `${previous.text}\n\n${text}`;
+    } else {
+      turns.push({ role, text });
+    }
+  }
+  if (turns[0]?.role === "assistant") {
+    turns.unshift({ role: "user", text: "[The resort started this conversation.]" });
+  }
+  return turns.map((turn) => ({ role: turn.role, content: turn.text }));
+}
+
+async function loadGuestState(app: AppContext, contact: Contact, catalog: Catalog): Promise<GuestStateForPrompt> {
+  const allRoomTypes = new Map(catalog.roomTypes.map((roomType) => [roomType.id, roomType.name]));
+  const allSpaces = new Map(catalog.eventSpaces.map((space) => [space.id, space.name]));
+  const allPackages = new Map(catalog.cateringPackages.map((pack) => [pack.id, pack.name]));
+  const [quotes, bookings, visits] = await Promise.all([
+    listRecentQuotesForContact(app.database, contact.id, 3),
+    listBookingsForContact(app.database, contact.id),
+    listOpenVisitsForContact(app.database, contact.id, app.clock()),
+  ]);
+  return {
+    contact,
+    quotes: quotes.map((quote) => ({
+      quote,
+      names: {
+        roomTypeName: quote.roomTypeId ? allRoomTypes.get(quote.roomTypeId) : undefined,
+        eventSpaceName: quote.eventSpaceId ? allSpaces.get(quote.eventSpaceId) : undefined,
+        cateringPackageName: quote.cateringPackageId ? allPackages.get(quote.cateringPackageId) : undefined,
+      },
+    })),
+    bookings: bookings.slice(0, 5).map((booking) => ({
+      booking,
+      names: {
+        roomTypeName: booking.roomTypeId ? allRoomTypes.get(booking.roomTypeId) : undefined,
+        eventSpaceName: booking.eventSpaceId ? allSpaces.get(booking.eventSpaceId) : undefined,
+      },
+    })),
+    visits,
+  };
+}
+
+function extractText(content: readonly Anthropic.Messages.ContentBlock[]): string {
+  return content
+    .filter((block): block is Anthropic.Messages.TextBlock => block.type === "text")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+}
+
+interface ConversationResult {
+  replyText: string;
+  queuedGuestMessages: QueuedGuestMessage[];
+  pendingActions: PendingAction[];
+}
+
+/** The tool-use loop: call the model, run the tools it asks for, send back the results, until it answers. */
+async function runModelConversation(
+  app: AppContext,
+  settings: ResortSettings,
+  catalog: Catalog,
+  contact: Contact,
+  transcript: MessageParam[],
+  dynamicPrompt: string,
+  executionMode: ToolExecutionContext["executionMode"],
+  allowTools: boolean,
+): Promise<ConversationResult> {
+  if (!app.llmClient) throw new Error("ANTHROPIC_API_KEY is not set, so the bot cannot reply.");
+  const toolContext: ToolExecutionContext = {
+    app,
+    settings,
+    catalog,
+    contact,
+    executionMode,
+    queuedGuestMessages: [],
+    pendingActions: [],
+  };
+  const system: Anthropic.Messages.TextBlockParam[] = [
+    { type: "text", text: buildStableSystemPrompt(settings, catalog), cache_control: { type: "ephemeral" } },
+    { type: "text", text: dynamicPrompt },
+  ];
+  const messages: MessageParam[] = [...transcript];
+  let lastNonEmptyText = "";
+
+  for (let round = 1; round <= MAXIMUM_TOOL_ROUNDS; round += 1) {
+    const response = await app.llmClient.createMessage({
+      model: app.config.anthropic.model,
+      max_tokens: 4096,
+      system,
+      ...(allowTools ? { tools: agentTools } : {}),
+      messages,
+      output_config: { effort: app.config.anthropic.effort },
+    });
+    const text = extractText(response.content);
+    if (text) lastNonEmptyText = text;
+
+    if (response.stop_reason === "tool_use") {
+      messages.push({ role: "assistant", content: response.content });
+      const toolResults: Anthropic.Messages.ToolResultBlockParam[] = [];
+      for (const block of response.content) {
+        if (block.type !== "tool_use") continue;
+        const result = await executeAgentTool(block.name, block.input, toolContext);
+        toolResults.push({ type: "tool_result", tool_use_id: block.id, content: result.content, is_error: result.isError });
+      }
+      if (toolResults.length === 0) throw new Error("The model stopped for tool use but sent no tool calls.");
+      messages.push({ role: "user", content: toolResults });
+      continue;
+    }
+
+    if (response.stop_reason === "end_turn" || response.stop_reason === "stop_sequence") {
+      // The model sometimes writes its reply before a tool call and ends with no text, so keep the last text it wrote.
+      return {
+        replyText: text || lastNonEmptyText,
+        queuedGuestMessages: toolContext.queuedGuestMessages,
+        pendingActions: toolContext.pendingActions,
+      };
+    }
+    throw new Error(`The model stopped unexpectedly (${response.stop_reason ?? "no stop reason"}).`);
+  }
+  throw new Error(`The model was still calling tools after ${MAXIMUM_TOOL_ROUNDS} rounds.`);
+}
+
+/** Sends tool-generated messages (payment cards, location pins, photos). Falls back to a payment link if a card fails. */
+async function sendQueuedGuestMessages(
+  app: AppContext,
+  settings: ResortSettings,
+  contact: Contact,
+  queued: readonly QueuedGuestMessage[],
+): Promise<{ sent: number; failed: number }> {
+  let sent = 0;
+  let failed = 0;
+  for (const message of queued) {
+    const result = await sendMessageToContact(app, contact, message.body, { author: "bot", metadata: message.metadata });
+    if (result.ok) {
+      sent += 1;
+      continue;
+    }
+    failed += 1;
+    const paymentId = typeof message.metadata.paymentId === "number" ? message.metadata.paymentId : null;
+    const isPaymentCard = message.body.type === "interactive" && message.body.interactive.type === "order_details";
+    if (paymentId !== null && isPaymentCard) {
+      const fallback = await fallBackToPaymentLink(app, settings, paymentId);
+      if (fallback) {
+        const fallbackResult = await sendMessageToContact(app, contact, fallback.body, { author: "bot", metadata: fallback.metadata });
+        if (fallbackResult.ok) {
+          sent += 1;
+          failed -= 1;
+          continue;
+        }
+      }
+      await raiseTeamAlert(app, settings, {
+        alertType: "system",
+        title: "Payment request could not be sent",
+        details: `Guest contact #${contact.id}: ${result.errorDetail}. Send payment details manually.`,
+        contactId: contact.id,
+      });
+    }
+  }
+  return { sent, failed };
+}
+
+/** Delivers an approved reply: the text first, then the cards, pins or photos it promised. */
+export async function deliverReply(
+  app: AppContext,
+  settings: ResortSettings,
+  contact: Contact,
+  replyText: string,
+  queuedGuestMessages: readonly QueuedGuestMessage[],
+  metadata: Record<string, unknown> = {},
+): Promise<{ sent: number; failed: number }> {
+  let sent = 0;
+  let failed = 0;
+  if (replyText.trim()) {
+    const results = await sendTextToContact(app, contact, replyText, { author: "bot", metadata });
+    sent += results.filter((result) => result.ok).length;
+    failed += results.filter((result) => !result.ok).length;
+  }
+  const extra = await sendQueuedGuestMessages(app, settings, contact, queuedGuestMessages);
+  return { sent: sent + extra.sent, failed: failed + extra.failed };
+}
+
+/** After the bot speaks, queue one follow-up in case the guest goes quiet mid-deal. */
+export async function scheduleFollowUpIfUseful(app: AppContext, settings: ResortSettings, contactId: number): Promise<void> {
+  const followUps = settings.automation.followUps;
+  if (!followUps.enabled || followUps.maxCount === 0) return;
+  const contact = await findContactById(app.database, contactId);
+  if (!contact || contact.followUpsSent >= followUps.maxCount) return;
+  if (!["quoted", "negotiating", "payment_pending"].includes(contact.leadStage)) return;
+  const runAt = moveOutOfQuietHours(new Date(app.clock().getTime() + followUps.afterHours * 60 * 60_000));
+  const insideWindow = isWithinCustomerServiceWindow(contact.lastInboundAt, runAt, 10);
+  if (!insideWindow && !settings.automation.templates.followUp.trim()) return;
+  await cancelPendingJobs(app.database, { jobType: "follow_up", contactId });
+  await enqueueJob(app.database, { jobType: "follow_up", contactId, runAt, payload: { scheduledAfterOutboundAt: app.clock().toISOString() } });
+}
+
+async function createDraft(
+  app: AppContext,
+  contactId: number,
+  kind: "reply" | "follow_up",
+  bodyText: string,
+  pendingActions: readonly PendingAction[],
+): Promise<number> {
+  return app.database.withTransaction(async (transaction) => {
+    await transaction.query("update drafts set status = 'superseded', decided_at = now() where contact_id = $1 and status = 'pending'", [contactId]);
+    const result = await transaction.query<{ id: number }>(
+      "insert into drafts (contact_id, kind, body_text, pending_actions) values ($1, $2, $3, $4) returning id",
+      [contactId, kind, bodyText, JSON.stringify(pendingActions)],
+    );
+    return result.rows[0]!.id;
+  });
+}
+
+/**
+ * One bot turn for one guest: decide whether to act, run the model with tools, then either send
+ * (autopilot) or save a draft for staff approval (suggestive).
+ */
+export async function runAgentTurn(app: AppContext, contactId: number, trigger: AgentTrigger): Promise<AgentTurnOutcome> {
+  const settings = await loadSettings(app.database);
+  const mode = effectiveAutomationMode(settings, app.config.whatsApp.mode);
+  if (mode === "off") return { kind: "skipped", reason: "automation is off" };
+
+  const contact = await findContactById(app.database, contactId);
+  if (!contact) return { kind: "skipped", reason: "contact not found" };
+  if (contact.isStaff) return { kind: "skipped", reason: "staff number" };
+  if (contact.botPaused || contact.handoffOpen) return { kind: "skipped", reason: "bot paused or handed off for this guest" };
+  if (!app.llmClient) return { kind: "skipped", reason: "ANTHROPIC_API_KEY not set" };
+
+  const history = await listRecentMessages(app.database, contact.id, TRANSCRIPT_MESSAGE_LIMIT);
+  const lastMessage = history.at(-1);
+  if (trigger.kind === "reply" && lastMessage?.direction !== "inbound") return { kind: "skipped", reason: "nothing new from the guest" };
+  if (trigger.kind === "follow_up" && lastMessage?.direction !== "outbound") return { kind: "skipped", reason: "guest already replied" };
+
+  const transcript = buildTranscript(history);
+  if (transcript.length === 0) return { kind: "skipped", reason: "empty conversation" };
+  if (trigger.kind === "follow_up") {
+    transcript.push({ role: "user", content: "[System note, not from the guest: write the follow-up described in the FOLLOW-UP TASK.]" });
+  }
+
+  const catalog = await loadCatalog(app.database, { activeOnly: true });
+  const guestState = await loadGuestState(app, contact, catalog);
+  const dynamicPrompt = buildDynamicSystemPrompt(app.clock(), guestState, trigger.kind === "follow_up" ? trigger.hoursSinceLastGuestMessage : null);
+  const executionMode = mode === "autopilot" ? "execute" : "queue_for_approval";
+
+  let conversation: ConversationResult;
+  try {
+    conversation = await runModelConversation(app, settings, catalog, contact, transcript, dynamicPrompt, executionMode, trigger.kind === "reply");
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    app.logger.error("Agent turn failed", { contactId, error });
+    return { kind: "failed", reason };
+  }
+
+  const replyText = conversation.replyText.trim();
+  if (trigger.kind === "follow_up" && (replyText === "" || replyText.includes(NO_FOLLOW_UP_MARKER))) {
+    return { kind: "skipped", reason: "model judged a follow-up unhelpful" };
+  }
+  if (!replyText && conversation.queuedGuestMessages.length === 0 && conversation.pendingActions.length === 0) {
+    return { kind: "skipped", reason: "model had nothing to say" };
+  }
+
+  if (mode === "suggestive") {
+    const draftId = await createDraft(app, contact.id, trigger.kind === "follow_up" ? "follow_up" : "reply", replyText, conversation.pendingActions);
+    return { kind: "drafted", draftId };
+  }
+
+  const delivery = await deliverReply(app, settings, contact, replyText, conversation.queuedGuestMessages);
+  if (trigger.kind === "follow_up" && delivery.sent > 0) await incrementFollowUpsSent(app.database, contact.id);
+  if (delivery.sent > 0) await scheduleFollowUpIfUseful(app, settings, contact.id);
+  return { kind: "sent", messagesSent: delivery.sent, messagesFailed: delivery.failed };
+}
+
+/** When the bot keeps failing for a guest, hand the chat to the team instead of leaving the guest waiting. */
+export async function handOffAfterAgentFailure(app: AppContext, contactId: number, reason: string): Promise<void> {
+  const settings = await loadSettings(app.database);
+  const contact = await findContactById(app.database, contactId);
+  if (!contact) return;
+  await openHandoff(app.database, contactId, `Bot could not reply: ${reason}`, true);
+  await raiseTeamAlert(app, settings, {
+    alertType: "handoff",
+    title: "⚠️ Bot could not reply: please answer this guest",
+    details: `Contact #${contactId}${contact.profileName ? ` (${contact.profileName})` : ""}. Error: ${reason.slice(0, 300)}`,
+    contactId,
+  });
+}

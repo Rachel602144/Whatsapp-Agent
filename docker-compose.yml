@@ -1,0 +1,36 @@
+# Runs Postgres and the app together, e.g. on a small VPS.
+#   1. cp server/.env.example server/.env and fill it in
+#   2. docker compose up -d --build
+# Put HTTPS in front (Caddy or Nginx): Meta and Razorpay only call HTTPS webhooks.
+
+services:
+  database:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: resort
+      POSTGRES_PASSWORD: change-me
+      POSTGRES_DB: resort_agent
+    volumes:
+      - database-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U resort -d resort_agent"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: server/.env
+    environment:
+      DATABASE_URL: postgres://resort:change-me@database:5432/resort_agent
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    depends_on:
+      database:
+        condition: service_healthy
+
+volumes:
+  database-data:
