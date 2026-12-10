@@ -371,10 +371,25 @@ describe("AI configuration", () => {
 
     const [groqCall, openRouterCall] = sentBodies;
     expect(groqCall!.url).toBe("https://api.groq.com/openai/v1/chat/completions");
-    expect(groqCall!.body).toMatchObject({ model: "openai/gpt-oss-120b", reasoning_effort: "low", max_completion_tokens: 1024 });
+    expect(groqCall!.body).toMatchObject({ model: "openai/gpt-oss-120b", reasoning_effort: "medium", max_completion_tokens: 2048 });
     expect(openRouterCall!.url).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(openRouterCall!.body).toMatchObject({ model: "google/gemma-4-31b-it:free", max_tokens: 2048, provider: { data_collection: "deny" } });
     expect(openRouterCall!.headers["HTTP-Referer"]).toBe("https://bot.example.com");
+  });
+
+  it("sends the configured reasoning effort to Groq models that accept it", async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const fetchImplementation = (async (_url: string | URL | Request, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({ choices: [{ message: { content: "Hi" }, finish_reason: "stop" }] });
+    }) as typeof fetch;
+    const low = parseConfig({ ...baseEnvironment, AI_PROVIDER: "groq", GROQ_API_KEY: "gsk_test", GROQ_REASONING_EFFORT: "low" });
+    await createLlmClientFromConfig(low, silentLogger, { fetchImplementation }).llmClient!.createMessage(conversationRequest());
+    const qwen = parseConfig({ ...baseEnvironment, AI_PROVIDER: "groq", GROQ_API_KEY: "gsk_test", GROQ_MODEL: "qwen/qwen3.8-27b", GROQ_REASONING_EFFORT: "high" });
+    await createLlmClientFromConfig(qwen, silentLogger, { fetchImplementation }).llmClient!.createMessage(conversationRequest());
+    expect(sentBodies.map((body) => body.reasoning_effort)).toEqual(["low", "high"]);
+    expect(() => parseConfig({ ...baseEnvironment, GROQ_REASONING_EFFORT: "max" })).toThrow(ConfigurationError);
+    expect(parseConfig(baseEnvironment).groq.reasoningEffort).toBe("medium");
   });
 
   it("does not send reasoning_effort to Groq models that would reject it", async () => {

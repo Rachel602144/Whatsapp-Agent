@@ -39,6 +39,7 @@ const environmentSchema = z.object({
 
   GROQ_API_KEY: optionalNonEmptyString,
   GROQ_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default("openai/gpt-oss-120b")),
+  GROQ_REASONING_EFFORT: z.preprocess(emptyToUndefined, z.enum(["low", "medium", "high"]).default("medium")),
 
   OPENROUTER_API_KEY: optionalNonEmptyString,
   OPENROUTER_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default("google/gemma-4-31b-it:free")),
@@ -78,6 +79,8 @@ export interface AppConfig {
   groq: {
     apiKey: string | null;
     model: string;
+    /** How much the model thinks before answering. Higher follows rules better but uses more tokens and time. */
+    reasoningEffort: "low" | "medium" | "high";
   };
   openRouter: {
     apiKey: string | null;
@@ -173,6 +176,7 @@ export function parseConfig(environment: NodeJS.ProcessEnv): AppConfig {
     groq: {
       apiKey: values.GROQ_API_KEY ?? null,
       model: values.GROQ_MODEL,
+      reasoningEffort: values.GROQ_REASONING_EFFORT,
     },
     openRouter: {
       apiKey: values.OPENROUTER_API_KEY ?? null,

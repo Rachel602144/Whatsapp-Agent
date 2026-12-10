@@ -12,16 +12,21 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
  * and one bot call already sends about 3,000 to 6,000 tokens of instructions and conversation.
  * A WhatsApp reply needs far less than these caps.
  */
-const GROQ_MAXIMUM_OUTPUT_TOKENS = 1024;
+const GROQ_MAXIMUM_OUTPUT_TOKENS = 2048;
 const OPENROUTER_MAXIMUM_OUTPUT_TOKENS = 2048;
 
 /**
  * A reply that needs 2 or 3 AI calls can go over Groq's per-minute token limit. Groq then says how
- * many seconds to wait. Waits up to these limits are worth it, because the fallback's free daily
- * quota is small. Longer waits (daily limit reached) go straight to the fallback.
+ * many seconds to wait. A per-minute window never needs more than 60 seconds, and waiting is worth it
+ * because the fallback's free daily quota is small. Longer waits (daily limit reached) go straight to the fallback.
  */
-const GROQ_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS = 30_000;
+const GROQ_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS = 60_000;
 const OPENROUTER_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS = 10_000;
+
+/** Groq models that accept reasoning_effort low / medium / high. Any other model rejects it with a 400. */
+function groqModelAcceptsReasoningEffort(model: string): boolean {
+  return model.startsWith("openai/gpt-oss") || model === "qwen/qwen3.8-27b";
+}
 
 export const API_KEY_VARIABLE_NAMES: Record<AiProviderName, string> = {
   anthropic: "ANTHROPIC_API_KEY",
@@ -56,7 +61,6 @@ export function buildAiProviderClient(config: AppConfig, provider: AiProviderNam
 
   if (provider === "groq") {
     if (!config.groq.apiKey) return null;
-    const isGptOssModel = config.groq.model.startsWith("openai/gpt-oss");
     return {
       label,
       client: createOpenAiCompatibleLlmClient({
@@ -67,8 +71,8 @@ export function buildAiProviderClient(config: AppConfig, provider: AiProviderNam
         outputTokenLimitField: "max_completion_tokens",
         maximumOutputTokens: GROQ_MAXIMUM_OUTPUT_TOKENS,
         maximumRateLimitWaitMilliseconds: GROQ_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS,
-        // gpt-oss models accept low / medium / high. Low keeps hidden reasoning short, which saves tokens and time.
-        extraRequestFields: isGptOssModel ? { reasoning_effort: "low" } : {},
+        // "low" saves tokens but made gpt-oss-120b skip quotes and ignore the rules in testing. "medium" is Groq's default.
+        extraRequestFields: groqModelAcceptsReasoningEffort(config.groq.model) ? { reasoning_effort: config.groq.reasoningEffort } : {},
         fetchImplementation: options.fetchImplementation,
       }),
     };
