@@ -105,6 +105,35 @@ describe("guardrails around the AI's answers", () => {
     expect(sentTexts(harness.transport, GUEST_PHONE).at(-1)).toBe("Ji, 2 rooms ke liye check karta hoon.");
   });
 
+  it("deletes fact lines the AI writes itself and keeps only the real one", async () => {
+    harness.llm.enqueue(
+      toolCallResponse([{ name: "create_room_quote", input: { ...SATURDAY_STAY, room_type_id: luxuryRoomId, rooms_count: 1 } }]),
+      textResponse("Ji, Saturday ke liye room hai.\n\n📋 Luxury Room, Sat 12 Dec: *₹4,000*"),
+    );
+    await harness.guestSends(GUEST_PHONE, "Hi, 2 adults ke liye is Saturday 1 night room chahiye");
+    await harness.runDueJobs();
+    expect(sentTexts(harness.transport, GUEST_PHONE)).toEqual([`Ji, Saturday ke liye room hai.\n\n${SATURDAY_FACTS}: *₹5,500*`]);
+  });
+
+  it("adds the advance to the fact line when a reply books a quote", async () => {
+    await harness.updateSettings((settings) => {
+      settings.automation.mode = "suggestive";
+    });
+    const quoteId = await quoteSaturdayStay();
+    harness.llm.enqueue(
+      toolCallResponse([{ name: "create_booking_hold_and_request_payment", input: { quote_id: quoteId, guest_name: "Rahul", perks_promised: [] } }]),
+      textResponse("Rahul ji, payment link aa raha hai.\n📋 Luxury Room: ₹5,500 (₹2,750 advance)"),
+    );
+    await harness.guestSends(GUEST_PHONE, "Theek hai, book kar do. Naam Rahul hai");
+    await harness.runDueJobs();
+
+    const draft = await harness.database.query<{ body_text: string; pending_actions: Array<{ toolName: string }> }>(
+      "select body_text, pending_actions from drafts where status = 'pending'",
+    );
+    expect(draft.rows[0]?.body_text).toBe(`Rahul ji, payment link aa raha hai.\n\n${SATURDAY_FACTS}: *₹5,500* · advance *₹2,750*`);
+    expect(draft.rows[0]?.pending_actions.map((action) => action.toolName)).toEqual(["create_booking_hold_and_request_payment"]);
+  });
+
   it("puts the same fact line in drafts waiting for approval", async () => {
     await harness.updateSettings((settings) => {
       settings.automation.mode = "suggestive";

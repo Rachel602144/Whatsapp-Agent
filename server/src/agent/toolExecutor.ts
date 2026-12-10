@@ -56,6 +56,8 @@ export interface ToolExecutionContext {
   pendingActions: PendingAction[];
   /** Quotes created or re-priced during this reply. Their facts are added to the reply by code, not by the AI. */
   quotesTouched?: number[];
+  /** Quotes this reply holds for booking (now or after staff approval). Their fact line also shows the advance. */
+  quotesBeingBooked?: number[];
   /**
    * Negotiation results already decided for this reply, by quote. A second call for the same quote returns
    * the same answer, so one guest message can never trigger two concessions.
@@ -350,6 +352,8 @@ async function createBookingHoldAndRequestPayment(rawInput: unknown, context: To
   const advance = computeAdvanceAmount(quote.quoteKind, quote.offeredTotalRupees, context.settings.payments);
   if (context.executionMode === "queue_for_approval") {
     context.pendingActions.push({ toolName: "create_booking_hold_and_request_payment", input });
+    context.quotesTouched?.push(quote.id);
+    context.quotesBeingBooked?.push(quote.id);
     return success({
       status: "queued_for_staff_approval",
       agreed_total_rupees: quote.offeredTotalRupees,
@@ -371,6 +375,8 @@ async function createBookingHoldAndRequestPayment(rawInput: unknown, context: To
     }),
   );
   if (!hold.ok) return failure(hold.reason);
+  context.quotesTouched?.push(quote.id);
+  context.quotesBeingBooked?.push(quote.id);
   if (!context.contact.displayName) await setDisplayName(context.app.database, context.contact.id, input.guest_name);
 
   if (hold.alreadyExisted) {

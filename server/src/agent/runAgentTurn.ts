@@ -16,7 +16,8 @@ import { raiseTeamAlert } from "../domain/teamAlerts.js";
 import { cancelPendingJobs, enqueueJob } from "../jobs/jobQueue.js";
 import { fallBackToPaymentLink } from "../payments/paymentService.js";
 import { sendMessageToContact, sendTextToContact } from "../whatsapp/sender.js";
-import { describeQuoteForGuest, detectPriceRequest } from "./priceRequest.js";
+import { computeAdvanceAmount } from "../domain/pricing.js";
+import { describeQuoteForGuest, detectPriceRequest, removeImitatedFactLines } from "./priceRequest.js";
 import { buildDynamicSystemPrompt, buildStableSystemPrompt, type GuestStateForPrompt } from "./systemPrompt.js";
 import { agentTools } from "./toolDefinitions.js";
 import type { PendingAction, QueuedGuestMessage, ToolExecutionContext } from "./toolExecutor.js";
@@ -145,8 +146,15 @@ function priceRequestNote(quote: Quote, negotiationResultJson: string): string {
   ].join("\n");
 }
 
-/** Fact lines for every quote this reply created or re-priced, in the order they were touched. */
-async function describeTouchedQuotes(app: AppContext, catalog: Catalog, contactId: number, quoteIds: readonly number[]): Promise<string[]> {
+/** Fact lines for every quote this reply created, re-priced or booked, in the order they were touched. */
+async function describeTouchedQuotes(
+  app: AppContext,
+  settings: ResortSettings,
+  catalog: Catalog,
+  contactId: number,
+  quoteIds: readonly number[],
+  quotesBeingBooked: ReadonlySet<number>,
+): Promise<string[]> {
   const roomTypeNames = new Map(catalog.roomTypes.map((roomType) => [roomType.id, roomType.name]));
   const spaceNames = new Map(catalog.eventSpaces.map((space) => [space.id, space.name]));
   const packageNames = new Map(catalog.cateringPackages.map((pack) => [pack.id, pack.name]));
@@ -154,12 +162,19 @@ async function describeTouchedQuotes(app: AppContext, catalog: Catalog, contactI
   for (const quoteId of new Set(quoteIds)) {
     const quote = await findQuoteForContact(app.database, quoteId, contactId);
     if (!quote) continue;
+    const advanceRupees = quotesBeingBooked.has(quote.id)
+      ? computeAdvanceAmount(quote.quoteKind, quote.offeredTotalRupees, settings.payments)
+      : undefined;
     lines.push(
-      describeQuoteForGuest(quote, {
-        roomTypeName: quote.roomTypeId ? roomTypeNames.get(quote.roomTypeId) : undefined,
-        eventSpaceName: quote.eventSpaceId ? spaceNames.get(quote.eventSpaceId) : undefined,
-        cateringPackageName: quote.cateringPackageId ? packageNames.get(quote.cateringPackageId) : undefined,
-      }),
+      describeQuoteForGuest(
+        quote,
+        {
+          roomTypeName: quote.roomTypeId ? roomTypeNames.get(quote.roomTypeId) : undefined,
+          eventSpaceName: quote.eventSpaceId ? spaceNames.get(quote.eventSpaceId) : undefined,
+          cateringPackageName: quote.cateringPackageId ? packageNames.get(quote.cateringPackageId) : undefined,
+        },
+        { advanceRupees },
+      ),
     );
   }
   return lines;
@@ -187,6 +202,7 @@ async function runModelConversation(
     queuedGuestMessages: [],
     pendingActions: [],
     quotesTouched: [],
+    quotesBeingBooked: [],
     negotiationResultsByQuoteId: new Map(),
   };
   const system: Anthropic.Messages.TextBlockParam[] = [
@@ -208,8 +224,15 @@ async function runModelConversation(
   }
 
   const finishReply = async (modelText: string): Promise<ConversationResult> => {
-    const factLines = await describeTouchedQuotes(app, catalog, contact.id, toolContext.quotesTouched ?? []);
-    const replyText = [modelText.trim(), factLines.join("\n")].filter((part) => part !== "").join("\n\n");
+    const factLines = await describeTouchedQuotes(
+      app,
+      settings,
+      catalog,
+      contact.id,
+      toolContext.quotesTouched ?? [],
+      new Set(toolContext.quotesBeingBooked ?? []),
+    );
+    const replyText = [removeImitatedFactLines(modelText), factLines.join("\n")].filter((part) => part !== "").join("\n\n");
     return { replyText, queuedGuestMessages: toolContext.queuedGuestMessages, pendingActions: toolContext.pendingActions };
   };
   const messages: MessageParam[] = [...transcript];

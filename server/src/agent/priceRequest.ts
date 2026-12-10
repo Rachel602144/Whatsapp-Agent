@@ -44,21 +44,35 @@ export function detectPriceRequest(guestText: string, currentOfferRupees: number
   return { requestedTotalRupees };
 }
 
+/** Fact lines start with this. Only code writes them: any the AI writes are removed. */
+export const QUOTE_FACT_MARKER = "📋";
+
+/** Removes lines the AI wrote in the fact-line format, so every 📋 line the guest sees comes from the database. */
+export function removeImitatedFactLines(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith(QUOTE_FACT_MARKER))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** One line of facts about a quote, written by code so the guest always sees the real dates and price. */
 export function describeQuoteForGuest(
   quote: Quote,
   names: { roomTypeName?: string; eventSpaceName?: string; cateringPackageName?: string },
+  options: { advanceRupees?: number } = {},
 ): string {
   const price = `*${formatRupees(quote.offeredTotalRupees)}*${
     quote.offeredTotalRupees < quote.listTotalRupees ? ` (was ${formatRupees(quote.listTotalRupees)})` : ""
-  }`;
+  }${options.advanceRupees !== undefined ? ` · advance *${formatRupees(options.advanceRupees)}*` : ""}`;
 
   if (quote.quoteKind === "room_stay") {
     const nights = daysBetween(quote.checkInDate!, quote.checkOutDate!);
     const rooms = quote.roomsCount && quote.roomsCount > 1 ? ` × ${quote.roomsCount} rooms` : "";
     const children = quote.children ? `, ${quote.children} child${quote.children === 1 ? "" : "ren"}` : "";
-    return `📋 ${names.roomTypeName ?? "Room"}${rooms}, ${formatDateForGuests(quote.checkInDate!)} → ${formatDateForGuests(quote.checkOutDate!)} (${nights} night${nights === 1 ? "" : "s"}), ${quote.adults} adult${quote.adults === 1 ? "" : "s"}${children}: ${price}`;
+    return `${QUOTE_FACT_MARKER} ${names.roomTypeName ?? "Room"}${rooms}, ${formatDateForGuests(quote.checkInDate!)} → ${formatDateForGuests(quote.checkOutDate!)} (${nights} night${nights === 1 ? "" : "s"}), ${quote.adults} adult${quote.adults === 1 ? "" : "s"}${children}: ${price}`;
   }
 
-  return `📋 ${names.eventSpaceName ?? "Venue"}, ${describeEventSlot(quote.eventSlot!)} on ${formatDateForGuests(quote.eventDate!)}, ${quote.guestCount} guests, ${names.cateringPackageName ?? "catering"}: ${price}`;
+  return `${QUOTE_FACT_MARKER} ${names.eventSpaceName ?? "Venue"}, ${describeEventSlot(quote.eventSlot!)} on ${formatDateForGuests(quote.eventDate!)}, ${quote.guestCount} guests, ${names.cateringPackageName ?? "catering"}: ${price}`;
 }
