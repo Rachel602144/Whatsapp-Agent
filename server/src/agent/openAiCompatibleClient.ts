@@ -27,9 +27,9 @@ export interface OpenAiCompatibleProviderSettings {
   extraHeaders?: Record<string, string>;
   timeoutMilliseconds?: number;
   /**
-   * When the service says "too many requests, retry in N seconds" and N is at most this long, wait and
-   * retry once instead of failing. Free plans have per-minute token limits that a multi-step reply can
-   * hit. Longer waits (for example a daily limit) fail straight away so the fallback can answer. 0 = never wait.
+   * Total time one call may spend waiting out "too many requests" answers, retrying with growing pauses.
+   * Free plans have per-minute token limits that a multi-step reply can hit. A wait hint longer than this
+   * (for example a daily limit) fails straight away so the fallback can answer. 0 = never wait.
    */
   maximumRateLimitWaitMilliseconds?: number;
   /** Tests pass a fake. Production uses the global fetch. */
@@ -350,13 +350,20 @@ export function createOpenAiCompatibleLlmClient(settings: OpenAiCompatibleProvid
       const requestBody = buildChatCompletionRequestBody(request, settings);
       let response = await send(requestBody);
 
-      if (response.status === 429 && maximumWait > 0) {
+      // Per-minute limits: keep retrying with growing pauses until the minute window frees up.
+      // The service's own hint can be optimistic (Groq said "67 ms" and refused again), so each pause
+      // is at least 1 s, 2 s, 4 s and so on. A hint longer than the budget means a daily limit: fail now.
+      let waitedMilliseconds = 0;
+      for (let retry = 0; response.status === 429 && maximumWait > 0; retry += 1) {
         const detail = await readErrorDetail(response);
-        const wait = rateLimitWaitMilliseconds(response.headers.get("retry-after"), detail);
-        if (wait === null || wait > maximumWait) {
+        const hint = rateLimitWaitMilliseconds(response.headers.get("retry-after"), detail);
+        const budgetLeft = maximumWait - waitedMilliseconds;
+        if (hint === null || hint > maximumWait || budgetLeft <= 0) {
           throw new LlmProviderError(settings.providerName, 429, detail);
         }
-        await sleep(wait + RATE_LIMIT_WAIT_MARGIN_MILLISECONDS);
+        const pause = Math.min(Math.max(hint + RATE_LIMIT_WAIT_MARGIN_MILLISECONDS, 1000 * 2 ** retry), budgetLeft);
+        await sleep(pause);
+        waitedMilliseconds += pause;
         response = await send(requestBody);
       }
 

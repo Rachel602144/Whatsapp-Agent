@@ -246,7 +246,29 @@ describe("HTTP client", () => {
     expect(fake.calls[1]!.init.body).toBe(fake.calls[0]!.init.body);
   });
 
-  it("fails straight away when the wait is too long, and retries only once", async () => {
+  it("backs off when the service's hint is too optimistic", async () => {
+    let calls = 0;
+    const fake = fakeFetch(() => {
+      calls += 1;
+      return calls <= 2
+        ? Response.json({ error: { message: "Rate limit reached on tokens per minute (TPM): Limit 8000, Used 4196, Requested 3813. Please try again in 67.499999ms." } }, { status: 429 })
+        : Response.json({ choices: [{ message: { content: "Third time lucky" }, finish_reason: "stop" }] });
+    });
+    const sleeps: number[] = [];
+    const client = createOpenAiCompatibleLlmClient({
+      ...providerSettings,
+      maximumRateLimitWaitMilliseconds: 60_000,
+      fetchImplementation: fake.implementation,
+      sleep: async (milliseconds) => {
+        sleeps.push(milliseconds);
+      },
+    });
+    const response = await client.createMessage(conversationRequest());
+    expect(response.content[0]).toMatchObject({ text: "Third time lucky" });
+    expect(sleeps).toEqual([1000, 2000]);
+  });
+
+  it("fails straight away when the wait is too long, and stops retrying when the wait budget runs out", async () => {
     const sleeps: number[] = [];
     const recordSleep = async (milliseconds: number) => {
       sleeps.push(milliseconds);
@@ -259,10 +281,11 @@ describe("HTTP client", () => {
     expect(sleeps).toEqual([]);
 
     const alwaysLimited = fakeFetch(() => Response.json({ error: { message: "Please try again in 1.5s." } }, { status: 429 }));
-    const once = createOpenAiCompatibleLlmClient({ ...providerSettings, maximumRateLimitWaitMilliseconds: 30_000, fetchImplementation: alwaysLimited.implementation, sleep: recordSleep });
-    await expect(once.createMessage(conversationRequest())).rejects.toThrow(/HTTP 429/);
-    expect(alwaysLimited.calls).toHaveLength(2);
-    expect(sleeps).toEqual([2000]);
+    const budgeted = createOpenAiCompatibleLlmClient({ ...providerSettings, maximumRateLimitWaitMilliseconds: 30_000, fetchImplementation: alwaysLimited.implementation, sleep: recordSleep });
+    await expect(budgeted.createMessage(conversationRequest())).rejects.toThrow(/HTTP 429/);
+    expect(sleeps).toEqual([2000, 2000, 4000, 8000, 14_000]);
+    expect(sleeps.reduce((total, pause) => total + pause, 0)).toBe(30_000);
+    expect(alwaysLimited.calls).toHaveLength(6);
   });
 
   it("reads the wait from the retry-after header or from the message", () => {
