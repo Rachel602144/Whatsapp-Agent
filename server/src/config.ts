@@ -2,10 +2,15 @@ import { existsSync } from "node:fs";
 import { z } from "zod";
 
 /** Treats empty strings from .env files as "not set". */
-const optionalNonEmptyString = z.preprocess(
-  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
-  z.string().optional(),
-);
+function emptyToUndefined(value: unknown): unknown {
+  return typeof value === "string" && value.trim() === "" ? undefined : value;
+}
+
+const optionalNonEmptyString = z.preprocess(emptyToUndefined, z.string().optional());
+
+/** The AI services the bot can use. Groq and OpenRouter speak the OpenAI chat format, Anthropic is Claude. */
+export const AI_PROVIDERS = ["anthropic", "groq", "openrouter"] as const;
+export type AiProviderName = (typeof AI_PROVIDERS)[number];
 
 const environmentSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
@@ -25,9 +30,19 @@ const environmentSchema = z.object({
     .regex(/^v\d+\.\d+$/, "WHATSAPP_GRAPH_API_VERSION must look like v25.0")
     .default("v25.0"),
 
+  AI_PROVIDER: z.preprocess(emptyToUndefined, z.enum(AI_PROVIDERS).default("anthropic")),
+  AI_FALLBACK_PROVIDER: z.preprocess(emptyToUndefined, z.enum([...AI_PROVIDERS, "none"]).default("none")),
+
   ANTHROPIC_API_KEY: optionalNonEmptyString,
   ANTHROPIC_MODEL: z.string().min(1).default("claude-sonnet-5-5"),
   ANTHROPIC_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+
+  GROQ_API_KEY: optionalNonEmptyString,
+  GROQ_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default("openai/gpt-oss-120b")),
+
+  OPENROUTER_API_KEY: optionalNonEmptyString,
+  OPENROUTER_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default("google/gemma-4-31b-it:free")),
+  OPENROUTER_DATA_COLLECTION: z.preprocess(emptyToUndefined, z.enum(["deny", "allow"]).default("deny")),
 
   RAZORPAY_KEY_ID: optionalNonEmptyString,
   RAZORPAY_KEY_SECRET: optionalNonEmptyString,
@@ -51,10 +66,23 @@ export interface AppConfig {
     webhookVerifyToken: string | null;
     graphApiVersion: string;
   };
+  ai: {
+    provider: AiProviderName;
+    fallbackProvider: AiProviderName | null;
+  };
   anthropic: {
     apiKey: string | null;
     model: string;
     effort: "low" | "medium" | "high";
+  };
+  groq: {
+    apiKey: string | null;
+    model: string;
+  };
+  openRouter: {
+    apiKey: string | null;
+    model: string;
+    dataCollection: "deny" | "allow";
   };
   razorpay: {
     keyId: string | null;
@@ -104,6 +132,12 @@ export function parseConfig(environment: NodeJS.ProcessEnv): AppConfig {
     }
   }
 
+  if (values.AI_FALLBACK_PROVIDER === values.AI_PROVIDER) {
+    throw new ConfigurationError(
+      `AI_FALLBACK_PROVIDER must be a different service from AI_PROVIDER (both are "${values.AI_PROVIDER}"). Use "none" for no fallback.`,
+    );
+  }
+
   const razorpayValues = [values.RAZORPAY_KEY_ID, values.RAZORPAY_KEY_SECRET, values.RAZORPAY_WEBHOOK_SECRET];
   const razorpayValuesSet = razorpayValues.filter((value) => value !== undefined).length;
   if (razorpayValuesSet !== 0 && razorpayValuesSet !== razorpayValues.length) {
@@ -127,10 +161,23 @@ export function parseConfig(environment: NodeJS.ProcessEnv): AppConfig {
       webhookVerifyToken: values.WHATSAPP_WEBHOOK_VERIFY_TOKEN ?? null,
       graphApiVersion: values.WHATSAPP_GRAPH_API_VERSION,
     },
+    ai: {
+      provider: values.AI_PROVIDER,
+      fallbackProvider: values.AI_FALLBACK_PROVIDER === "none" ? null : values.AI_FALLBACK_PROVIDER,
+    },
     anthropic: {
       apiKey: values.ANTHROPIC_API_KEY ?? null,
       model: values.ANTHROPIC_MODEL,
       effort: values.ANTHROPIC_EFFORT,
+    },
+    groq: {
+      apiKey: values.GROQ_API_KEY ?? null,
+      model: values.GROQ_MODEL,
+    },
+    openRouter: {
+      apiKey: values.OPENROUTER_API_KEY ?? null,
+      model: values.OPENROUTER_MODEL,
+      dataCollection: values.OPENROUTER_DATA_COLLECTION,
     },
     razorpay: {
       keyId: values.RAZORPAY_KEY_ID ?? null,

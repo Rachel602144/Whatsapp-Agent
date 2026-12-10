@@ -13,6 +13,7 @@
     "start": "node dist/index.js",
     "migrate": "tsx src/db/runMigrationsCli.ts",
     "seed": "tsx src/db/seedDemoDataCli.ts",
+    "ai:check": "tsx src/agent/checkAiServicesCli.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",

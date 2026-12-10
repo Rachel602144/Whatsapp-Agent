@@ -111,7 +111,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
               {status.whatsAppMode === "cloud_api" && " Until then the bot only drafts replies."}
             </span>
           )}
-          {!status.llmConfigured && <span>⚠️ ANTHROPIC_API_KEY is not set, so the bot cannot reply.</span>}
+          {!status.llmConfigured && <span>⚠️ No AI key is set (GROQ_API_KEY, OPENROUTER_API_KEY or ANTHROPIC_API_KEY), so the bot cannot reply.</span>}
           {status.whatsAppMode === "cloud_api" && !status.razorpayConfigured && status.paymentsMode !== "off" && (
             <span>⚠️ Razorpay keys are missing, so payment links can't be created.</span>
           )}

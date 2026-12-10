@@ -21,6 +21,7 @@ import { listOpenVisitsForContact, listUpcomingVisits, updateSiteVisitStatus } f
 import { listTeamAlerts, raiseTeamAlert } from "../domain/teamAlerts.js";
 import { confirmBookingByStaff, listPaymentsForBooking, recordManualPayment } from "../payments/paymentService.js";
 import { sendTextToContact } from "../whatsapp/sender.js";
+import { describeAiConfiguration } from "../agent/llmClientFactory.js";
 import { HttpError, parseIdParameter, parseRequestBody } from "./httpErrors.js";
 
 const leadStages: [LeadStage, ...LeadStage[]] = ["new", "engaged", "quoted", "negotiating", "payment_pending", "booked", "lost"];
@@ -121,7 +122,7 @@ export function createAdminRouter(app: AppContext): Router {
     response.json({
       whatsAppMode: app.config.whatsApp.mode,
       llmConfigured: app.llmClient !== null,
-      model: app.config.anthropic.model,
+      model: describeAiConfiguration(app.config),
       razorpayConfigured: app.config.razorpay.keyId !== null,
       paymentsMode: settings.payments.mode,
       settingsMode: settings.automation.mode,

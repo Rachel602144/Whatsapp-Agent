@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { AppContext } from "./appContext.js";
-import { createAnthropicLlmClient } from "./agent/llmClient.js";
+import { createLlmClientFromConfig } from "./agent/llmClientFactory.js";
 import { loadDotEnvFileIfPresent, parseConfig } from "./config.js";
 import { createDatabase } from "./db/database.js";
 import { runMigrations } from "./db/migrations.js";
@@ -37,18 +37,21 @@ async function main(): Promise<void> {
         ? createFakeRazorpayPaymentLinkClient()
         : null;
 
+  const aiSetup = createLlmClientFromConfig(config, logger);
+  for (const warning of aiSetup.warnings) logger.warn(warning);
+
   let wakeScheduler: () => void = () => undefined;
   const app: AppContext = {
     config,
     database,
     transport,
-    llmClient: config.anthropic.apiKey ? createAnthropicLlmClient(config.anthropic.apiKey) : null,
+    llmClient: aiSetup.llmClient,
     razorpayClient,
     clock: () => new Date(),
     logger,
     requestImmediateJobProcessing: () => wakeScheduler(),
   };
-  if (!app.llmClient) logger.warn("ANTHROPIC_API_KEY is not set. The bot will store messages but cannot reply.");
+  if (!app.llmClient) logger.warn("No AI service has a key, so the bot will store messages but cannot reply.");
   if (!razorpayClient) logger.warn("Razorpay is not configured. Payment links cannot be created.");
 
   const scheduler = await startJobScheduler(app, config.schedulerPollIntervalMilliseconds);
@@ -56,7 +59,7 @@ async function main(): Promise<void> {
 
   const dashboardDistPath = process.env.DASHBOARD_DIST_PATH ?? path.resolve(process.cwd(), "../dashboard/dist");
   const httpServer = createHttpApp(app, { dashboardDistPath }).listen(config.port, () => {
-    logger.info("Server listening", { port: config.port, whatsAppMode: config.whatsApp.mode, model: config.anthropic.model });
+    logger.info("Server listening", { port: config.port, whatsAppMode: config.whatsApp.mode, ai: aiSetup.description });
   });
 
   const shutdown = async (signal: string) => {

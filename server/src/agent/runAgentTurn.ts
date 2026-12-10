@@ -115,7 +115,7 @@ async function runModelConversation(
   executionMode: ToolExecutionContext["executionMode"],
   allowTools: boolean,
 ): Promise<ConversationResult> {
-  if (!app.llmClient) throw new Error("ANTHROPIC_API_KEY is not set, so the bot cannot reply.");
+  if (!app.llmClient) throw new Error("No AI service has a key, so the bot cannot reply.");
   const toolContext: ToolExecutionContext = {
     app,
     settings,
@@ -273,7 +273,7 @@ export async function runAgentTurn(app: AppContext, contactId: number, trigger: 
   if (!contact) return { kind: "skipped", reason: "contact not found" };
   if (contact.isStaff) return { kind: "skipped", reason: "staff number" };
   if (contact.botPaused || contact.handoffOpen) return { kind: "skipped", reason: "bot paused or handed off for this guest" };
-  if (!app.llmClient) return { kind: "skipped", reason: "ANTHROPIC_API_KEY not set" };
+  if (!app.llmClient) return { kind: "skipped", reason: "no AI service configured" };
 
   const history = await listRecentMessages(app.database, contact.id, TRANSCRIPT_MESSAGE_LIMIT);
   const lastMessage = history.at(-1);
