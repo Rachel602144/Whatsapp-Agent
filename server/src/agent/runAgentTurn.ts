@@ -18,6 +18,7 @@ import { fallBackToPaymentLink } from "../payments/paymentService.js";
 import { sendMessageToContact, sendTextToContact } from "../whatsapp/sender.js";
 import { computeAdvanceAmount } from "../domain/pricing.js";
 import { describeQuoteForGuest, detectPriceRequest, removeImitatedFactLines } from "./priceRequest.js";
+import { detectGuestLanguage, languageNote, toWhatsAppFormatting, type GuestLanguage } from "./guestText.js";
 import { buildDynamicSystemPrompt, buildStableSystemPrompt, type GuestStateForPrompt } from "./systemPrompt.js";
 import { agentTools } from "./toolDefinitions.js";
 import type { PendingAction, QueuedGuestMessage, ToolExecutionContext } from "./toolExecutor.js";
@@ -123,6 +124,11 @@ function latestGuestText(history: readonly StoredMessage[]): string {
     .join("\n");
 }
 
+/** The guest's most recent message, even when the bot has replied since (follow-ups use it to keep the language). */
+function latestInboundText(history: readonly StoredMessage[]): string {
+  return history.findLast((message) => message.direction === "inbound")?.bodyText ?? "";
+}
+
 /** The guest's latest quote, if it can still be negotiated: not booked yet, and not for a date that has passed. */
 async function findQuoteOpenForNegotiation(app: AppContext, contactId: number): Promise<Quote | null> {
   const [latestQuote] = await listRecentQuotesForContact(app.database, contactId, 1);
@@ -191,6 +197,7 @@ async function runModelConversation(
   executionMode: ToolExecutionContext["executionMode"],
   allowTools: boolean,
   priceRequest: PriceRequestForTurn | null,
+  guestLanguage: GuestLanguage | null,
 ): Promise<ConversationResult> {
   if (!app.llmClient) throw new Error("No AI service has a key, so the bot cannot reply.");
   const toolContext: ToolExecutionContext = {
@@ -222,6 +229,7 @@ async function runModelConversation(
     );
     if (!negotiation.isError) system.push({ type: "text", text: priceRequestNote(priceRequest.quote, negotiation.content) });
   }
+  if (guestLanguage) system.push({ type: "text", text: languageNote(guestLanguage) });
 
   const finishReply = async (modelText: string): Promise<ConversationResult> => {
     const factLines = await describeTouchedQuotes(
@@ -232,7 +240,7 @@ async function runModelConversation(
       toolContext.quotesTouched ?? [],
       new Set(toolContext.quotesBeingBooked ?? []),
     );
-    const replyText = [removeImitatedFactLines(modelText), factLines.join("\n")].filter((part) => part !== "").join("\n\n");
+    const replyText = [toWhatsAppFormatting(removeImitatedFactLines(modelText)), factLines.join("\n")].filter((part) => part !== "").join("\n\n");
     return { replyText, queuedGuestMessages: toolContext.queuedGuestMessages, pendingActions: toolContext.pendingActions };
   };
   const messages: MessageParam[] = [...transcript];
@@ -412,6 +420,7 @@ export async function runAgentTurn(app: AppContext, contactId: number, trigger: 
       executionMode,
       trigger.kind === "reply",
       priceRequest,
+      detectGuestLanguage(latestInboundText(history)),
     );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
