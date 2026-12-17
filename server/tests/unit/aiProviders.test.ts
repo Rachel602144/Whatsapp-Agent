@@ -129,6 +129,12 @@ describe("Claude-style request to chat completions", () => {
     const smallRequest = { ...conversationRequest(), max_tokens: 300 };
     expect(buildChatCompletionRequestBody(smallRequest, { ...providerSettings, outputTokenLimitField: "max_tokens" }).max_tokens).toBe(300);
   });
+
+  it("passes on a ban on tool calls, so a final answer can be forced", () => {
+    expect(buildChatCompletionRequestBody(conversationRequest(), providerSettings)).not.toHaveProperty("tool_choice");
+    const noMoreTools = { ...conversationRequest(), tool_choice: { type: "none" as const } };
+    expect(buildChatCompletionRequestBody(noMoreTools, providerSettings).tool_choice).toBe("none");
+  });
 });
 
 describe("chat completions response to Claude-style response", () => {

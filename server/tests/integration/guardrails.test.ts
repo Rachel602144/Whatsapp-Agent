@@ -169,4 +169,23 @@ describe("guardrails around the AI's answers", () => {
     await harness.runDueJobs();
     expect(systemSeenByModel).not.toContain("UNANSWERED GUEST MESSAGES");
   });
+
+  it("forces a reply with the real quote facts when the AI runs out of tool rounds, instead of failing the turn", async () => {
+    const checkAgain = toolCallResponse([{ name: "check_room_availability", input: SATURDAY_STAY }]);
+    let finalRequest: LlmRequest | undefined;
+    harness.llm.enqueue(
+      toolCallResponse([{ name: "create_room_quote", input: { ...SATURDAY_STAY, room_type_id: luxuryRoomId, rooms_count: 1 } }]),
+      checkAgain, checkAgain, checkAgain, checkAgain, checkAgain, checkAgain, checkAgain,
+      (request) => {
+        finalRequest = request;
+        return textResponse("Luxury Room for Saturday is ₹5,500.");
+      },
+    );
+    await harness.guestSends(GUEST_PHONE, "Room for 2 adults this Saturday?");
+    await harness.runDueJobs();
+
+    expect(finalRequest?.tool_choice).toEqual({ type: "none" });
+    expect(systemText(finalRequest!)).toContain("TOOL LIMIT REACHED");
+    expect(sentTexts(harness.transport, GUEST_PHONE)).toEqual([`Luxury Room for Saturday is ₹5,500.\n\n${SATURDAY_FACTS}: *₹5,500*`]);
+  });
 });

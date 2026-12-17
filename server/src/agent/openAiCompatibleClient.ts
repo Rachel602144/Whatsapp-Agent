@@ -174,10 +174,12 @@ export function toChatTools(tools: LlmRequest["tools"]): ChatTool[] | undefined 
 
 export function buildChatCompletionRequestBody(request: LlmRequest, settings: OpenAiCompatibleProviderSettings): Record<string, unknown> {
   const tools = toChatTools(request.tools);
+  const forbidToolCalls = request.tool_choice?.type === "none";
   return {
     model: settings.model,
     messages: toChatMessages(request),
     ...(tools ? { tools } : {}),
+    ...(tools && forbidToolCalls ? { tool_choice: "none" } : {}),
     [settings.outputTokenLimitField]: Math.min(request.max_tokens, settings.maximumOutputTokens),
     ...(settings.extraRequestFields ?? {}),
   };

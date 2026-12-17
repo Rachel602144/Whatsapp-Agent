@@ -298,8 +298,25 @@ async function runModelConversation(
     }
     throw new Error(`The model stopped unexpectedly (${response.stop_reason ?? "no stop reason"}).`);
   }
-  throw new Error(`The model was still calling tools after ${MAXIMUM_TOOL_ROUNDS} rounds.`);
+
+  // Out of tool rounds (a guest asking about several stays at once can need many checks). Ask for the reply now,
+  // from the results already in hand, instead of failing: a failed turn is retried from scratch and loses the
+  // quotes this turn created.
+  const finalResponse = await app.llmClient.createMessage({
+    model: app.config.anthropic.model,
+    max_tokens: 4096,
+    system: [...system, { type: "text", text: TOOL_LIMIT_NOTE }],
+    ...(allowTools ? { tools: agentTools, tool_choice: { type: "none" as const } } : {}),
+    messages,
+    output_config: { effort: app.config.anthropic.effort },
+  });
+  const finalText = extractText(finalResponse.content) || lastNonEmptyText;
+  if (!finalText) throw new Error(`The model was still calling tools after ${MAXIMUM_TOOL_ROUNDS} rounds and wrote no reply.`);
+  return finishReply(finalText);
 }
+
+const TOOL_LIMIT_NOTE =
+  "TOOL LIMIT REACHED: you cannot call any more tools in this reply. Write the reply to the guest now, using only the tool results above. For anything you could not check yet, say you will confirm it in the next message. Never guess a price or availability.";
 
 /** Sends tool-generated messages (payment cards, location pins, photos). Falls back to a payment link if a card fails. */
 async function sendQueuedGuestMessages(
