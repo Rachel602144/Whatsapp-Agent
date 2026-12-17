@@ -177,14 +177,27 @@ export function priceEvent(request: EventRequest): PricingResult {
   return { ok: true, quote: { lineItems, listTotalRupees, discountAllowed: override.allowDiscount, notes } };
 }
 
-/** The advance or token the guest pays to hold a booking. */
-export function computeAdvanceAmount(
-  bookingKind: "room_stay" | "event",
-  agreedTotalRupees: number,
-  payments: { roomAdvancePercent: number; eventTokenAmountRupees: number },
-): number {
-  if (bookingKind === "room_stay") {
-    return Math.min(agreedTotalRupees, Math.ceil((agreedTotalRupees * payments.roomAdvancePercent) / 100));
-  }
+/** The parts of the payment settings that decide how much a guest pays to hold a booking. */
+export interface AdvancePolicy {
+  roomAdvancePercent: number;
+  eventAdvanceKind: "percent" | "fixed_token";
+  eventAdvancePercent: number;
+  eventTokenAmountRupees: number;
+}
+
+/** The advance or token the guest pays to hold a booking. Never more than the total. */
+export function computeAdvanceAmount(bookingKind: "room_stay" | "event", agreedTotalRupees: number, payments: AdvancePolicy): number {
+  const percentOfTotal = (percent: number) => Math.min(agreedTotalRupees, Math.ceil((agreedTotalRupees * percent) / 100));
+  if (bookingKind === "room_stay") return percentOfTotal(payments.roomAdvancePercent);
+  if (payments.eventAdvanceKind === "percent") return percentOfTotal(payments.eventAdvancePercent);
   return Math.min(agreedTotalRupees, payments.eventTokenAmountRupees);
+}
+
+/** One line describing the advance rules, for the bot's instructions. */
+export function describeAdvancePolicy(payments: AdvancePolicy): string {
+  const eventPart =
+    payments.eventAdvanceKind === "percent"
+      ? `Events need a ${payments.eventAdvancePercent}% advance of the event total to block the date.`
+      : `Events need a token of ₹${payments.eventTokenAmountRupees.toLocaleString("en-IN")} to block the date.`;
+  return `Room stays need a ${payments.roomAdvancePercent}% advance. ${eventPart}`;
 }

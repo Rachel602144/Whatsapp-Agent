@@ -301,7 +301,18 @@ export function SettingsPage() {
             hint="From WhatsApp Manager → Payments, after linking Razorpay."
           />
           <NumberInput label="Room advance (%)" value={settings.payments.roomAdvancePercent} onChange={(value) => update((draft) => void (draft.payments.roomAdvancePercent = value))} />
-          <NumberInput label="Event token to block a date (₹)" value={settings.payments.eventTokenAmountRupees} onChange={(value) => update((draft) => void (draft.payments.eventTokenAmountRupees = value))} />
+          <label>
+            How events block a date
+            <select value={settings.payments.eventAdvanceKind} onChange={(event) => update((draft) => void (draft.payments.eventAdvanceKind = event.target.value as ResortSettings["payments"]["eventAdvanceKind"]))}>
+              <option value="percent">Percent of the event total</option>
+              <option value="fixed_token">Fixed token amount</option>
+            </select>
+          </label>
+          {settings.payments.eventAdvanceKind === "percent" ? (
+            <NumberInput label="Event advance (%)" value={settings.payments.eventAdvancePercent} onChange={(value) => update((draft) => void (draft.payments.eventAdvancePercent = value))} />
+          ) : (
+            <NumberInput label="Event token to block a date (₹)" value={settings.payments.eventTokenAmountRupees} onChange={(value) => update((draft) => void (draft.payments.eventTokenAmountRupees = value))} />
+          )}
           <NumberInput label="Hold minutes before an unpaid booking lapses" value={settings.payments.holdMinutes} onChange={(value) => update((draft) => void (draft.payments.holdMinutes = value))} hint="Minimum 20." />
           <TextInput label="Merchant address line" value={settings.payments.merchantAddress.addressLine1} onChange={(value) => update((draft) => void (draft.payments.merchantAddress.addressLine1 = value))} />
           <TextInput label="City" value={settings.payments.merchantAddress.city} onChange={(value) => update((draft) => void (draft.payments.merchantAddress.city = value))} />

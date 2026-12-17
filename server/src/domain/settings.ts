@@ -73,6 +73,9 @@ export const resortSettingsSchema = z.object({
   payments: z.object({
     mode: z.enum(["off", "razorpay_link", "whatsapp_native", "native_with_link_fallback"]),
     roomAdvancePercent: z.number().int().min(1).max(100),
+    /** How an event date is blocked: a share of the event total, or a fixed token amount. */
+    eventAdvanceKind: z.enum(["percent", "fixed_token"]),
+    eventAdvancePercent: z.number().int().min(1).max(100),
     eventTokenAmountRupees: z.number().int().min(1),
     /** Must stay at 20+ minutes: Razorpay links need an expiry at least 15 minutes ahead. */
     holdMinutes: z.number().int().min(20).max(24 * 60),
@@ -148,6 +151,8 @@ export function createDefaultSettings(): ResortSettings {
     payments: {
       mode: "razorpay_link",
       roomAdvancePercent: 50,
+      eventAdvanceKind: "percent",
+      eventAdvancePercent: 50,
       eventTokenAmountRupees: 21000,
       holdMinutes: 60,
       whatsAppPaymentConfigurationName: "",

@@ -150,10 +150,14 @@ describe("event pricing", () => {
 
 describe("advance amounts", () => {
   it("takes a percentage for stays and a fixed token for events", () => {
-    expect(computeAdvanceAmount("room_stay", 15500, { roomAdvancePercent: 50, eventTokenAmountRupees: 21000 })).toBe(7750);
-    expect(computeAdvanceAmount("room_stay", 15501, { roomAdvancePercent: 50, eventTokenAmountRupees: 21000 })).toBe(7751);
-    expect(computeAdvanceAmount("event", 300000, { roomAdvancePercent: 50, eventTokenAmountRupees: 21000 })).toBe(21000);
-    expect(computeAdvanceAmount("event", 15000, { roomAdvancePercent: 50, eventTokenAmountRupees: 21000 })).toBe(15000);
+    const fixedToken = { roomAdvancePercent: 50, eventAdvanceKind: "fixed_token" as const, eventAdvancePercent: 50, eventTokenAmountRupees: 21000 };
+    const percentAdvance = { ...fixedToken, eventAdvanceKind: "percent" as const };
+    expect(computeAdvanceAmount("room_stay", 15500, fixedToken)).toBe(7750);
+    expect(computeAdvanceAmount("room_stay", 15501, fixedToken)).toBe(7751);
+    expect(computeAdvanceAmount("event", 300000, fixedToken)).toBe(21000);
+    expect(computeAdvanceAmount("event", 15000, fixedToken)).toBe(15000);
+    expect(computeAdvanceAmount("event", 60000, percentAdvance)).toBe(30000);
+    expect(computeAdvanceAmount("event", 60001, percentAdvance)).toBe(30001);
   });
 });
 

@@ -205,6 +205,8 @@ export interface ResortSettings {
   payments: {
     mode: "off" | "razorpay_link" | "whatsapp_native" | "native_with_link_fallback";
     roomAdvancePercent: number;
+    eventAdvanceKind: "percent" | "fixed_token";
+    eventAdvancePercent: number;
     eventTokenAmountRupees: number;
     holdMinutes: number;
     whatsAppPaymentConfigurationName: string;

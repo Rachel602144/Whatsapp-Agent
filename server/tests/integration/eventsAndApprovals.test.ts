@@ -48,6 +48,7 @@ describe("wedding enquiry with the native WhatsApp payment card", () => {
     harness = await createTestHarness();
     await harness.updateSettings((settings) => {
       settings.payments.mode = "native_with_link_fallback";
+      settings.payments.eventAdvanceKind = "fixed_token";
       settings.payments.whatsAppPaymentConfigurationName = "v2p-razorpay";
     });
   });
@@ -65,10 +66,10 @@ describe("wedding enquiry with the native WhatsApp payment card", () => {
         return toolCallResponse([{ name: "create_event_quote", input: { event_space_id: 1, event_date: "2027-02-14", event_slot: "evening", guest_count: 400, catering_package_id: 1 } }]);
       },
       (request) => {
-        const quote = latestToolResult(request) as { quote_id: number; total_rupees: number; token_to_block_date_rupees: number };
+        const quote = latestToolResult(request) as { quote_id: number; total_rupees: number; advance_to_block_date_rupees: number };
         quoteId = quote.quote_id;
         expect(quote.total_rupees).toBe(90000 + 400 * 900);
-        expect(quote.token_to_block_date_rupees).toBe(21000);
+        expect(quote.advance_to_block_date_rupees).toBe(21000);
         return toolCallResponse([{ name: "create_booking_hold_and_request_payment", input: { quote_id: quote.quote_id, guest_name: "Neha Gupta", perks_promised: [] } }]);
       },
       () => textResponse("Lawn evening slot hold ho gaya ✅ ₹21,000 token pay karke date block kar lijiye 👇"),

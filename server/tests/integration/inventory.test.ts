@@ -55,7 +55,7 @@ describe("inventory and holds", () => {
         guestName: "Guest",
         perksPromised: [],
         holdMinutes: 60,
-        paymentsPolicy: { roomAdvancePercent: 50, eventTokenAmountRupees: 21000 },
+        paymentsPolicy: { roomAdvancePercent: 50, eventAdvanceKind: "fixed_token", eventAdvancePercent: 50, eventTokenAmountRupees: 21000 },
         now: harness.now(),
       }),
     );

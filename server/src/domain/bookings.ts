@@ -7,7 +7,7 @@ import { formatRupees } from "./money.js";
 import type { NegotiationDecision, NegotiationPolicy } from "./negotiation.js";
 import { computeFloorTotal, decideNegotiationStep } from "./negotiation.js";
 import type { PriceLineItem, PricedQuote } from "./pricing.js";
-import { computeAdvanceAmount, priceEvent, priceRoomStay } from "./pricing.js";
+import { computeAdvanceAmount, priceEvent, priceRoomStay, type AdvancePolicy } from "./pricing.js";
 
 export type BookingKind = "room_stay" | "event";
 export type BookingStatus = "held" | "payment_received" | "confirmed" | "cancelled" | "expired";
@@ -474,7 +474,7 @@ export async function createBookingHoldFromQuote(
     guestName: string;
     perksPromised: string[];
     holdMinutes: number;
-    paymentsPolicy: { roomAdvancePercent: number; eventTokenAmountRupees: number };
+    paymentsPolicy: AdvancePolicy;
     now: Date;
   },
 ): Promise<HoldResult> {

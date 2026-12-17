@@ -308,7 +308,7 @@ async function createEventQuoteTool(rawInput: unknown, context: ToolExecutionCon
     breakdown: created.quote.lineItems.map((item) => `${item.label}: ${formatRupees(item.amountRupees)}`),
     notes: created.notes,
     taxes: context.settings.pricing.taxNote,
-    token_to_block_date_rupees: computeAdvanceAmount("event", created.quote.offeredTotalRupees, context.settings.payments),
+    advance_to_block_date_rupees: computeAdvanceAmount("event", created.quote.offeredTotalRupees, context.settings.payments),
     reminder: "Decoration, DJ and extras are not included in this quote. The team quotes them separately.",
   });
 }
