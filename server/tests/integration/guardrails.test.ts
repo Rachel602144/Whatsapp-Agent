@@ -143,4 +143,30 @@ describe("guardrails around the AI's answers", () => {
     expect(draft.rows[0]?.body_text).toBe(`Luxury Room ₹5,500 hai. Book karein?\n\n${SATURDAY_FACTS}: *₹5,500*`);
     expect(sentTexts(harness.transport, GUEST_PHONE)).toEqual([]);
   });
+
+  it("lists every unanswered guest message so the newest request is not ignored", async () => {
+    let systemSeenByModel = "";
+    harness.llm.enqueue((request) => {
+      systemSeenByModel = systemText(request);
+      return textResponse("Sure, checking 19 to 21 Dec for 3 adults.");
+    });
+    await harness.guestSends(GUEST_PHONE, "Room for 2 adults on 31 Dec for 1 night?");
+    await harness.guestSends(GUEST_PHONE, "Room for 3 adults from 19 Dec to 21 Dec?");
+    await harness.runDueJobs();
+
+    expect(systemSeenByModel).toContain("UNANSWERED GUEST MESSAGES: the guest sent 2 messages");
+    expect(systemSeenByModel).toContain("1. Room for 2 adults on 31 Dec for 1 night?");
+    expect(systemSeenByModel).toContain("2. Room for 3 adults from 19 Dec to 21 Dec?");
+  });
+
+  it("adds no unanswered-messages note for a single message", async () => {
+    let systemSeenByModel = "";
+    harness.llm.enqueue((request) => {
+      systemSeenByModel = systemText(request);
+      return textResponse("Hello!");
+    });
+    await harness.guestSends(GUEST_PHONE, "Hi");
+    await harness.runDueJobs();
+    expect(systemSeenByModel).not.toContain("UNANSWERED GUEST MESSAGES");
+  });
 });

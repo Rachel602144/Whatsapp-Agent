@@ -116,12 +116,29 @@ interface PriceRequestForTurn {
 
 /** Everything the guest wrote since the bot or staff last replied. */
 function latestGuestText(history: readonly StoredMessage[]): string {
+  return guestMessagesSinceLastReply(history).join("\n");
+}
+
+/** Every guest message that arrived after the bot's or staff's last reply, oldest first. */
+function guestMessagesSinceLastReply(history: readonly StoredMessage[]): string[] {
   const lastOutboundIndex = history.findLastIndex((message) => message.direction === "outbound");
   return history
     .slice(lastOutboundIndex + 1)
     .filter((message) => message.direction === "inbound")
-    .map((message) => message.bodyText)
-    .join("\n");
+    .map((message) => message.bodyText);
+}
+
+/**
+ * When a guest sends several messages before getting a reply (or a draft was discarded), models tend to answer
+ * only the first one. This note lists them and says the newest one wins when they disagree.
+ */
+export function unansweredMessagesNote(messages: readonly string[]): string {
+  const numbered = messages.map((text, index) => `${index + 1}. ${text.replace(/\s+/g, " ").trim()}`).join("\n");
+  return [
+    `UNANSWERED GUEST MESSAGES: the guest sent ${messages.length} messages since the last reply, oldest first:`,
+    numbered,
+    "Answer all of them in this one reply. When they ask about different stays or details, the LAST message is what the guest wants now: quote that one, and mention the earlier one only if it is still a separate request.",
+  ].join("\n");
 }
 
 /** The guest's most recent message, even when the bot has replied since (follow-ups use it to keep the language). */
@@ -198,6 +215,7 @@ async function runModelConversation(
   allowTools: boolean,
   priceRequest: PriceRequestForTurn | null,
   guestLanguage: GuestLanguage | null,
+  unansweredGuestMessages: readonly string[],
 ): Promise<ConversationResult> {
   if (!app.llmClient) throw new Error("No AI service has a key, so the bot cannot reply.");
   const toolContext: ToolExecutionContext = {
@@ -230,6 +248,9 @@ async function runModelConversation(
     if (!negotiation.isError) system.push({ type: "text", text: priceRequestNote(priceRequest.quote, negotiation.content) });
   }
   if (guestLanguage) system.push({ type: "text", text: languageNote(guestLanguage) });
+  if (unansweredGuestMessages.length > 1) {
+    system.push({ type: "text", text: unansweredMessagesNote(unansweredGuestMessages) });
+  }
 
   const finishReply = async (modelText: string): Promise<ConversationResult> => {
     const factLines = await describeTouchedQuotes(
@@ -421,6 +442,7 @@ export async function runAgentTurn(app: AppContext, contactId: number, trigger: 
       trigger.kind === "reply",
       priceRequest,
       detectGuestLanguage(latestInboundText(history)),
+      trigger.kind === "reply" ? guestMessagesSinceLastReply(history) : [],
     );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
