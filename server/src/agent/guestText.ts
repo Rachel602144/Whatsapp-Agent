@@ -46,3 +46,34 @@ export function languageNote(language: GuestLanguage): string {
   }
   return "REPLY LANGUAGE: The guest's latest message is in Hindi (Devanagari). Reply in Hindi using Devanagari.";
 }
+
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTH_NUMBERS: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+const WEEKDAY_BEFORE_DATE =
+  /\b(Sun|Mon|Tue|Wed|Thu|Fri|Sat)(day|sday|nesday|rsday|urday)?(\.?,?\s+)(\d{1,2})(\s+)(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)([a-z]*)(,?\s+(\d{4}))?\b/g;
+
+/**
+ * Models often get the day of the week wrong ("Wed 25 Jan 2027" when it is a Monday). Fixes the weekday written in
+ * front of a date to the real one. A date without a year is taken as its next occurrence from today.
+ */
+export function correctWeekdayNames(text: string, todayDateString: string): string {
+  const [todayYear] = todayDateString.split("-").map(Number) as [number];
+  return text.replace(
+    WEEKDAY_BEFORE_DATE,
+    (whole, shortName: string, longEnding: string | undefined, gapAfterName: string, day: string, gapAfterDay: string, month: string, monthRest: string, yearPart: string | undefined, year: string | undefined) => {
+      const monthNumber = MONTH_NUMBERS[month.toLowerCase()];
+      if (!monthNumber) return whole;
+      const dateFor = (candidateYear: number) =>
+        `${candidateYear}-${String(monthNumber).padStart(2, "0")}-${String(Number(day)).padStart(2, "0")}`;
+      let dateString = year ? dateFor(Number(year)) : dateFor(todayYear);
+      if (!year && dateString < todayDateString) dateString = dateFor(todayYear + 1);
+      const parsed = new Date(`${dateString}T00:00:00Z`);
+      if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== dateString) return whole;
+      const realName = WEEKDAY_NAMES[parsed.getUTCDay()]!;
+      const writtenName = longEnding ? realName : realName.slice(0, 3);
+      return `${writtenName}${gapAfterName}${day}${gapAfterDay}${month}${monthRest}${yearPart ?? ""}`;
+    },
+  );
+}

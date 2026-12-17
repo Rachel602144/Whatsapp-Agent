@@ -18,7 +18,7 @@ import { fallBackToPaymentLink } from "../payments/paymentService.js";
 import { sendMessageToContact, sendTextToContact } from "../whatsapp/sender.js";
 import { computeAdvanceAmount } from "../domain/pricing.js";
 import { describeQuoteForGuest, detectPriceRequest, removeImitatedFactLines } from "./priceRequest.js";
-import { detectGuestLanguage, languageNote, toWhatsAppFormatting, type GuestLanguage } from "./guestText.js";
+import { correctWeekdayNames, detectGuestLanguage, languageNote, toWhatsAppFormatting, type GuestLanguage } from "./guestText.js";
 import { buildDynamicSystemPrompt, buildStableSystemPrompt, type GuestStateForPrompt } from "./systemPrompt.js";
 import { agentTools } from "./toolDefinitions.js";
 import type { PendingAction, QueuedGuestMessage, ToolExecutionContext } from "./toolExecutor.js";
@@ -261,7 +261,8 @@ async function runModelConversation(
       toolContext.quotesTouched ?? [],
       new Set(toolContext.quotesBeingBooked ?? []),
     );
-    const replyText = [toWhatsAppFormatting(removeImitatedFactLines(modelText)), factLines.join("\n")].filter((part) => part !== "").join("\n\n");
+    const guestText = correctWeekdayNames(toWhatsAppFormatting(removeImitatedFactLines(modelText)), todayInResortTimeZone(app.clock()));
+    const replyText = [guestText, factLines.join("\n")].filter((part) => part !== "").join("\n\n");
     return { replyText, queuedGuestMessages: toolContext.queuedGuestMessages, pendingActions: toolContext.pendingActions };
   };
   const messages: MessageParam[] = [...transcript];
