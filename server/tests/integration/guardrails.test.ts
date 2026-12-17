@@ -188,4 +188,28 @@ describe("guardrails around the AI's answers", () => {
     expect(systemText(finalRequest!)).toContain("TOOL LIMIT REACHED");
     expect(sentTexts(harness.transport, GUEST_PHONE)).toEqual([`Luxury Room for Saturday is ₹5,500.\n\n${SATURDAY_FACTS}: *₹5,500*`]);
   });
+
+  it("keeps perks back on a first counter-offer and allows them once the price is final", async () => {
+    const quoteId = await quoteSaturdayStay();
+    const systems: string[] = [];
+    const capture = (request: LlmRequest) => {
+      systems.push(systemText(request));
+      return textResponse("Best I can do.");
+    };
+    harness.llm.enqueue(capture);
+    await harness.guestSends(GUEST_PHONE, "Too costly, can you do 4000?");
+    await harness.runDueJobs();
+    harness.llm.enqueue(capture);
+    await harness.guestSends(GUEST_PHONE, "Still too much, 4000 please");
+    await harness.runDueJobs();
+    harness.llm.enqueue(capture);
+    await harness.guestSends(GUEST_PHONE, "Please, 4000 final?");
+    await harness.runDueJobs();
+
+    expect(systems[0]).toContain('"outcome":"counter_offer"');
+    expect(systems[0]).toContain('"perks_you_may_offer":[]');
+    const finalSystem = systems.find((text) => text.includes('"outcome":"final_offer_reached"'));
+    expect(finalSystem, `quote ${quoteId} never reached its final offer`).toBeDefined();
+    expect(finalSystem).not.toContain('"perks_you_may_offer":[]');
+  });
 });

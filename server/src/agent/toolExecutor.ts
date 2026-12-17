@@ -109,7 +109,7 @@ function minutesSinceMidnight(time: string): number {
 
 const negotiationGuidance: Record<NegotiationOutcome, (offer: string) => string> = {
   accepted_guest_price: (offer) => `The guest's price ${offer} is accepted. Confirm it warmly and move to booking (ask their name if you don't know it).`,
-  counter_offer: (offer) => `Offer ${offer} as a special price for them. Do not go lower in this reply.`,
+  counter_offer: (offer) => `Offer ${offer} as a special price for them. Do not go lower in this reply, and do not offer any perk or freebie yet.`,
   final_offer_reached: (offer) =>
     `${offer} is the best possible price. Hold firm politely. You may offer one perk from the list instead of more discount.`,
   no_discount_allowed: (offer) =>
@@ -324,7 +324,9 @@ async function respondToPriceNegotiation(rawInput: unknown, context: ToolExecuti
   if (!result) return failure(`Quote ${input.quote_id} was not found for this guest.`);
   await advanceLeadStage(context.app.database, context.contact.id, "negotiating");
   const offer = formatRupees(result.decision.newOfferedTotalRupees);
-  const perks = context.settings.negotiation.perksBotMayOffer;
+  // Perks are what the bot gives instead of more discount, so they only come out once the price can't move.
+  const perksAllowedNow = result.decision.outcome === "final_offer_reached" || result.decision.outcome === "no_discount_allowed";
+  const perks = perksAllowedNow ? context.settings.negotiation.perksBotMayOffer : [];
   const toolResult = success({
     outcome: result.decision.outcome,
     offer_total_rupees: result.decision.newOfferedTotalRupees,
@@ -332,7 +334,7 @@ async function respondToPriceNegotiation(rawInput: unknown, context: ToolExecuti
     original_total_rupees: result.quote.listTotalRupees,
     guidance: negotiationGuidance[result.decision.outcome](offer),
     perks_you_may_offer: perks,
-    pay_today_perk: context.settings.negotiation.payTodayPerk || null,
+    pay_today_perk: perksAllowedNow ? context.settings.negotiation.payTodayPerk || null : null,
   });
   context.negotiationResultsByQuoteId?.set(input.quote_id, toolResult);
   context.quotesTouched?.push(input.quote_id);
