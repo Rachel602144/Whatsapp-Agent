@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { approveDraft } from "../../src/agent/drafts.js";
+import { approveDraft, discardDraft } from "../../src/agent/drafts.js";
 import { confirmBookingByStaff } from "../../src/payments/paymentService.js";
 import { loadSettings } from "../../src/domain/settings.js";
 import { processWhatsAppWebhookPayload } from "../../src/whatsapp/inboundProcessor.js";
@@ -179,6 +179,54 @@ describe("suggestive mode: the bot drafts, staff approve", () => {
     expect(booking).toEqual({ status: "held", perks_promised: ["Welcome drinks for all guests"] });
 
     expect(await approveDraft(harness.app, draft.id, null)).toMatchObject({ ok: false });
+  });
+
+  describe("discounts in replies that never went out", () => {
+    const stay = { room_type_id: 2, check_in_date: "2026-12-19", check_out_date: "2026-12-20", rooms_count: 1, adults: 2, chargeable_children: 0 };
+    const offered = async () => (await harness.database.query<{ offered_total_rupees: number }>("select offered_total_rupees from quotes order by id")).rows.map((row) => row.offered_total_rupees);
+    const pendingDraftId = async () => (await harness.database.query<{ id: number }>("select id from drafts where status = 'pending'")).rows[0]!.id;
+
+    async function quoteThenAskForDiscount(): Promise<number> {
+      harness.llm.enqueue(toolCallResponse([{ name: "create_room_quote", input: stay }]), textResponse("Pool Villa is ₹11,000."));
+      await harness.guestSends(GUEST_PHONE, "Pool villa 19 Dec 1 night, 2 adults", "Karan");
+      await harness.runDueJobs();
+      await approveDraft(harness.app, await pendingDraftId(), null);
+      harness.llm.enqueue(textResponse("A special price for you."));
+      await harness.guestSends(GUEST_PHONE, "Too expensive, any discount?");
+      await harness.runDueJobs();
+      return (await offered())[0]!;
+    }
+
+    it("gives the same first counter again when the guest writes before the draft is approved", async () => {
+      const firstCounter = await quoteThenAskForDiscount();
+      expect(firstCounter).toBeLessThan(11000);
+      const waiting = await pendingDraftId();
+      harness.llm.enqueue(textResponse("Here is your special price."));
+      await harness.guestSends(GUEST_PHONE, "Any discount please?");
+      await harness.runDueJobs();
+      expect(await offered()).toEqual([firstCounter]);
+      expect(await approveDraft(harness.app, waiting, null)).toMatchObject({ ok: false });
+    });
+
+    it("does not lower the price again after a discarded draft or a failed attempt, but does once the guest has seen it", async () => {
+      const firstCounter = await quoteThenAskForDiscount();
+      await discardDraft(harness.app, await pendingDraftId());
+      harness.llm.enqueue(() => {
+        throw new Error("AI service is busy");
+      });
+      await harness.guestSends(GUEST_PHONE, "Any discount?");
+      await harness.runDueJobs();
+      harness.llm.enqueue(textResponse("Special price."));
+      harness.advanceMinutes(30);
+      await harness.runDueJobs();
+      expect(await offered()).toEqual([firstCounter]);
+
+      await approveDraft(harness.app, await pendingDraftId(), null);
+      harness.llm.enqueue(textResponse("Final price."));
+      await harness.guestSends(GUEST_PHONE, "Still too much, more discount?");
+      await harness.runDueJobs();
+      expect((await offered())[0]).toBeLessThan(firstCounter);
+    });
   });
 
   it("never tells the guest a payment request is coming when the team collects the advance", async () => {

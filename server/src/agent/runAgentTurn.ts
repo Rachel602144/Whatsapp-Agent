@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { AppContext } from "../appContext.js";
 import type { Quote } from "../domain/bookings.js";
-import { findQuoteForContact, listBookingsForContact, listRecentQuotesForContact } from "../domain/bookings.js";
+import { findQuoteForContact, listBookingsForContact, listRecentQuotesForContact, markOffersAsSent, undoUnsentOffers } from "../domain/bookings.js";
 import type { Catalog } from "../domain/catalog.js";
 import { loadCatalog } from "../domain/catalog.js";
 import type { Contact } from "../domain/contacts.js";
@@ -392,6 +392,14 @@ export async function scheduleFollowUpIfUseful(app: AppContext, settings: Resort
   await enqueueJob(app.database, { jobType: "follow_up", contactId, runAt, payload: { scheduledAfterOutboundAt: app.clock().toISOString() } });
 }
 
+/** Withdraws a waiting draft and any discount in it, so a new reply starts from what the guest has really been told. */
+async function startFromWhatTheGuestHasSeen(app: AppContext, contactId: number): Promise<void> {
+  await app.database.withTransaction(async (transaction) => {
+    await transaction.query("update drafts set status = 'superseded', decided_at = now() where contact_id = $1 and status = 'pending'", [contactId]);
+    await undoUnsentOffers(transaction, contactId);
+  });
+}
+
 async function createDraft(
   app: AppContext,
   contactId: number,
@@ -435,6 +443,7 @@ export async function runAgentTurn(app: AppContext, contactId: number, trigger: 
     transcript.push({ role: "user", content: "[System note, not from the guest: write the follow-up described in the FOLLOW-UP TASK.]" });
   }
 
+  await startFromWhatTheGuestHasSeen(app, contact.id);
   const catalog = await loadCatalog(app.database, { activeOnly: true });
   const guestState = await loadGuestState(app, contact, catalog);
   const dynamicPrompt = buildDynamicSystemPrompt(app.clock(), guestState, trigger.kind === "follow_up" ? trigger.hoursSinceLastGuestMessage : null);
@@ -482,6 +491,7 @@ export async function runAgentTurn(app: AppContext, contactId: number, trigger: 
   }
 
   const delivery = await deliverReply(app, settings, contact, replyText, conversation.queuedGuestMessages);
+  if (delivery.sent > 0) await markOffersAsSent(app.database, contact.id);
   if (trigger.kind === "follow_up" && delivery.sent > 0) await incrementFollowUpsSent(app.database, contact.id);
   if (delivery.sent > 0) await scheduleFollowUpIfUseful(app, settings, contact.id);
   return { kind: "sent", messagesSent: delivery.sent, messagesFailed: delivery.failed };

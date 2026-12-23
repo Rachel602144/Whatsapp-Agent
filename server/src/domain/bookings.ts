@@ -439,6 +439,26 @@ export async function applyNegotiationStep(
   return { quote: mapQuoteRow(updated), decision };
 }
 
+/** Call when a reply goes out: the prices in it are now what the guest has been offered. */
+export async function markOffersAsSent(database: DatabaseExecutor, contactId: number): Promise<void> {
+  await database.query("update quotes set sent_offer_rupees = offered_total_rupees, sent_concessions = concessions_made where contact_id = $1", [contactId]);
+}
+
+/**
+ * Takes back discounts the guest never saw, because the draft was discarded or replaced, or the turn failed and is retried.
+ * Without this, every rewrite of a reply to "any discount?" would lower the price again.
+ */
+export async function undoUnsentOffers(database: DatabaseExecutor, contactId: number): Promise<void> {
+  await database.query(
+    `update quotes set offered_total_rupees = coalesce(sent_offer_rupees, list_total_rupees), concessions_made = sent_concessions
+     where contact_id = $1
+       and not exists (
+         select 1 from bookings where bookings.quote_id = quotes.id and bookings.status in ('held', 'payment_received', 'confirmed')
+       )`,
+    [contactId],
+  );
+}
+
 // ---------------------------------------------------------------- bookings
 
 export async function findBooking(database: DatabaseExecutor, bookingId: number): Promise<Booking | null> {

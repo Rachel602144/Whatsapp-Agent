@@ -263,6 +263,15 @@ alter table price_overrides
   add column min_rooms_for_discount integer not null default 1 check (min_rooms_for_discount >= 1);
 `,
   },
+  {
+    name: "003_offers_the_guest_has_seen",
+    sql: `
+alter table quotes
+  add column sent_offer_rupees integer,
+  add column sent_concessions integer not null default 0;
+update quotes set sent_offer_rupees = offered_total_rupees, sent_concessions = concessions_made;
+`,
+  },
 ];
 
 export async function runMigrations(database: Database): Promise<string[]> {

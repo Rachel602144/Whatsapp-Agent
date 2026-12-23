@@ -1,5 +1,6 @@
 import type { AppContext } from "../appContext.js";
 import { queryOptionalRow } from "../db/database.js";
+import { markOffersAsSent } from "../domain/bookings.js";
 import { loadCatalog } from "../domain/catalog.js";
 import { findContactById, incrementFollowUpsSent } from "../domain/contacts.js";
 import { loadSettings } from "../domain/settings.js";
@@ -68,11 +69,16 @@ export type DraftApprovalResult = { ok: true; messagesSent: number } | { ok: fal
  * (so a failed hold stops the reply going out), then sends the text and any cards.
  */
 export async function approveDraft(app: AppContext, draftId: number, editedText: string | null): Promise<DraftApprovalResult> {
-  const claimed = await queryOptionalRow<DraftRow>(
-    app.database,
-    "update drafts set status = 'sent', decided_at = now() where id = $1 and status = 'pending' returning *",
-    [draftId],
-  );
+  // Claiming the draft and recording its prices together means a new reply starting now can't take them back.
+  const claimed = await app.database.withTransaction(async (transaction) => {
+    const row = await queryOptionalRow<DraftRow>(
+      transaction,
+      "update drafts set status = 'sent', decided_at = now() where id = $1 and status = 'pending' returning *",
+      [draftId],
+    );
+    if (row) await markOffersAsSent(transaction, row.contact_id);
+    return row;
+  });
   if (!claimed) return { ok: false, error: "This draft was already handled or replaced by a newer one." };
   const draft = mapDraftRow(claimed);
   const contact = await findContactById(app.database, draft.contactId);
