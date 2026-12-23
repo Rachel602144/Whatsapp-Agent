@@ -41,6 +41,8 @@ SESSION_SECRET=$(openssl rand -hex 32)
 SETTINGS
 fi
 chmod 600 .env
+# From here on the saved file decides. An empty value from the command line would override it.
+unset CERTIFICATE_EMAIL SITE_ADDRESS
 
 # The app runs as user 1000 inside its container and must be able to read the keys. Nobody else should.
 chown 1000:1000 ../server/.env

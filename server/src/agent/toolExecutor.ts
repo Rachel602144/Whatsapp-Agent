@@ -351,6 +351,7 @@ async function createBookingHoldAndRequestPayment(rawInput: unknown, context: To
   const quote = await findQuoteForContact(context.app.database, input.quote_id, context.contact.id);
   if (!quote) return failure(`Quote ${input.quote_id} was not found for this guest.`);
 
+  const teamCollectsAdvance = context.settings.payments.mode === "off";
   const advance = computeAdvanceAmount(quote.quoteKind, quote.offeredTotalRupees, context.settings.payments);
   if (context.executionMode === "queue_for_approval") {
     context.pendingActions.push({ toolName: "create_booking_hold_and_request_payment", input });
@@ -360,7 +361,9 @@ async function createBookingHoldAndRequestPayment(rawInput: unknown, context: To
       status: "queued_for_staff_approval",
       agreed_total_rupees: quote.offeredTotalRupees,
       advance_rupees: advance,
-      note: "A staff member reviews your reply first. When they approve it, the hold is created and the payment request is sent after your message. Write your reply as if you are sending the payment request now.",
+      note: teamCollectsAdvance
+        ? "A staff member reviews your reply first. When they approve it, the hold is created and the team is told to collect the advance. Tell the guest the team will share the payment details shortly. Do not promise a payment request or link."
+        : "A staff member reviews your reply first. When they approve it, the hold is created and the payment request is sent after your message. Write your reply as if you are sending the payment request now.",
     });
   }
 
@@ -385,7 +388,9 @@ async function createBookingHoldAndRequestPayment(rawInput: unknown, context: To
     return success({
       booking_id: hold.booking.id,
       status: hold.booking.status,
-      note: "This quote is already booked or held, and its payment request was already sent. Ask the guest to use that one. Do not promise a new link.",
+      note: teamCollectsAdvance
+        ? "This quote is already booked or held, and the team was already told to collect the advance. Do not promise a payment request or link."
+        : "This quote is already booked or held, and its payment request was already sent. Ask the guest to use that one. Do not promise a new link.",
     });
   }
 

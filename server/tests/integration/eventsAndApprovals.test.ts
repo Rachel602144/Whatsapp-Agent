@@ -181,6 +181,35 @@ describe("suggestive mode: the bot drafts, staff approve", () => {
     expect(await approveDraft(harness.app, draft.id, null)).toMatchObject({ ok: false });
   });
 
+  it("never tells the guest a payment request is coming when the team collects the advance", async () => {
+    await harness.updateSettings((settings) => void (settings.payments.mode = "off"));
+    let systemPrompt = "";
+    harness.llm.enqueue(
+      toolCallResponse([{ name: "create_room_quote", input: { room_type_id: 2, check_in_date: "2026-12-19", check_out_date: "2026-12-20", rooms_count: 1, adults: 2, chargeable_children: 0 } }]),
+      (request) => {
+        systemPrompt = JSON.stringify(request.system);
+        const quoteId = (latestToolResult(request) as { quote_id: number }).quote_id;
+        return toolCallResponse([{ name: "create_booking_hold_and_request_payment", input: { quote_id: quoteId, guest_name: "Karan", perks_promised: [] } }]);
+      },
+      (request) => {
+        expect(latestToolResult(request).note).toContain("team will share the payment details");
+        return textResponse("Pool Villa 19 Dec is on hold for you. Our team will share the payment details shortly.");
+      },
+    );
+    await harness.guestSends(GUEST_PHONE, "Pool villa 19 Dec 1 night, book it. Name Karan", "Karan");
+    await harness.runDueJobs();
+    expect(systemPrompt).toContain("Online payment is off");
+    expect(systemPrompt).not.toContain("which sends the payment request itself");
+
+    const draft = (await harness.database.query<{ id: number }>("select id from drafts where status = 'pending'")).rows[0]!;
+    expect(await approveDraft(harness.app, draft.id, null)).toEqual({ ok: true, messagesSent: 1 });
+    expect(sentTexts(harness.transport, GUEST_PHONE)).toHaveLength(1);
+    const booking = (await harness.database.query<{ status: string }>("select status from bookings")).rows[0]!;
+    expect(booking.status).toBe("held");
+    const alerts = await harness.database.query("select 1 from team_alerts where title like 'Collect advance%'");
+    expect(alerts.rows).toHaveLength(1);
+  });
+
   it("forces draft mode on a live number while demo prices are in place", async () => {
     await harness.updateSettings((settings) => {
       settings.automation.mode = "autopilot";

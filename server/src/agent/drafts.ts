@@ -51,7 +51,7 @@ export function describePendingAction(action: PendingAction): string {
   const input = action.input as Record<string, unknown>;
   switch (action.toolName) {
     case "create_booking_hold_and_request_payment":
-      return `Hold quote #${String(input.quote_id)} for ${String(input.guest_name)} and send the advance payment request`;
+      return `Hold quote #${String(input.quote_id)} for ${String(input.guest_name)} and start collecting the advance`;
     case "book_site_visit_or_call":
       return `Book a ${input.visit_type === "site_visit" ? "site visit" : "call"} at ${String(input.date_time)}`;
     case "send_resort_location":

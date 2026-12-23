@@ -101,7 +101,7 @@ export const agentTools: Anthropic.Messages.Tool[] = [
   {
     name: "create_booking_hold_and_request_payment",
     description:
-      "Use only after the guest clearly agrees to the current offer on a quote. Holds the rooms or date for a limited time and sends the guest the advance-payment request (payment card or link) right after your reply.",
+      "Use only after the guest clearly agrees to the current offer on a quote. Holds the rooms or date for a limited time and starts collecting the advance. The result says whether the guest gets a payment request right after your reply or the team collects it.",
     input_schema: {
       type: "object",
       properties: {
