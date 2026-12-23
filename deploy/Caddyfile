@@ -1,0 +1,8 @@
+{
+	email {$CERTIFICATE_EMAIL}
+}
+
+{$SITE_ADDRESS} {
+	encode gzip
+	reverse_proxy app:3000
+}

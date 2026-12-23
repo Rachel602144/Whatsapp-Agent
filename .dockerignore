@@ -2,3 +2,5 @@
 **/dist
 **/.env
 .git
+backups
+resort-settings.sql

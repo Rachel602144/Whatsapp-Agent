@@ -1,0 +1,92 @@
+# Production setup for one small Linux server: Postgres, the app, HTTPS and daily backups.
+# setup.sh creates deploy/.env and starts this. The keys stay in server/.env, which is never committed.
+
+name: resort
+
+x-logging: &small-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  database:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *small-logs
+    environment:
+      POSTGRES_USER: resort
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run setup.sh first}
+      POSTGRES_DB: resort_agent
+    volumes:
+      - database-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U resort -d resort_agent"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  app:
+    build: ..
+    labels:
+      resort.keys-checksum: ${KEYS_CHECKSUM:-}
+    restart: unless-stopped
+    logging: *small-logs
+    # The app reads this file itself, so it is parsed exactly like on your computer.
+    # The values below win over the same names in that file.
+    volumes:
+      - ../server/.env:/app/server/.env:ro
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgres://resort:${POSTGRES_PASSWORD}@database:5432/resort_agent
+      PUBLIC_BASE_URL: https://${SITE_ADDRESS:?run setup.sh first}
+      SESSION_SECRET: ${SESSION_SECRET:?run setup.sh first}
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  https:
+    image: caddy:2
+    restart: unless-stopped
+    logging: *small-logs
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+      CERTIFICATE_EMAIL: ${CERTIFICATE_EMAIL:?run setup.sh first}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *small-logs
+    environment:
+      PGHOST: database
+      PGUSER: resort
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: resort_agent
+    volumes:
+      - ../backups:/backups
+      - ./backup.sh:/backup.sh:ro
+    entrypoint: ["bash", "/backup.sh"]
+    depends_on:
+      database:
+        condition: service_healthy
+
+volumes:
+  database-data:
+  caddy-data:
+  caddy-config:
