@@ -137,6 +137,21 @@ async function runAgentReply(app: AppContext, job: ScheduledJob): Promise<string
   return `sent ${outcome.messagesSent} message(s)${outcome.messagesFailed > 0 ? `, ${outcome.messagesFailed} failed` : ""}`;
 }
 
+async function runHoldExpiry(app: AppContext, job: ScheduledJob): Promise<string> {
+  if (!job.referenceId || !(await expireHeldBookingIfUnpaid(app, job.referenceId))) return "skipped: booking no longer held";
+  const settings = await loadSettings(app.database);
+  // With online payment off, the guest may have paid the team without anyone marking it. Say so before the dates are resold.
+  if (settings.payments.mode === "off") {
+    await raiseTeamAlert(app, settings, {
+      alertType: "system",
+      title: `Hold released: booking #${job.referenceId}`,
+      details: "The advance was not marked paid in time, so these dates are open again. If the guest already paid, open Bookings and click Mark paid now.",
+      contactId: job.contactId,
+    });
+  }
+  return "hold expired";
+}
+
 export async function runJob(app: AppContext, job: ScheduledJob): Promise<string> {
   switch (job.jobType) {
     case "agent_reply":
@@ -144,7 +159,7 @@ export async function runJob(app: AppContext, job: ScheduledJob): Promise<string
     case "follow_up":
       return runFollowUp(app, job);
     case "hold_expiry":
-      return job.referenceId && (await expireHeldBookingIfUnpaid(app, job.referenceId)) ? "hold expired" : "skipped: booking no longer held";
+      return runHoldExpiry(app, job);
     case "check_in_reminder":
       return runCheckInReminder(app, job);
     case "visit_reminder":

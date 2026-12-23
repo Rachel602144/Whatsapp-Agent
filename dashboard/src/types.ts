@@ -266,6 +266,7 @@ export interface PriceOverride {
   endDateExclusive: string;
   rateMultiplier: number;
   allowDiscount: boolean;
+  minRoomsForDiscount: number;
 }
 
 export interface Catalog {

@@ -2,7 +2,7 @@ import type { Booking, Quote } from "../domain/bookings.js";
 import { describeBookingForAgent, describeQuoteForAgent } from "../domain/bookings.js";
 import type { Catalog } from "../domain/catalog.js";
 import type { Contact } from "../domain/contacts.js";
-import { formatInstantForGuests, todayInResortTimeZone } from "../domain/dates.js";
+import { describeDuration, formatInstantForGuests, todayInResortTimeZone } from "../domain/dates.js";
 import { describeAdvancePolicy } from "../domain/pricing.js";
 import type { ResortSettings } from "../domain/settings.js";
 import type { SiteVisit } from "../domain/siteVisits.js";
@@ -83,7 +83,7 @@ Child policy: ${profile.childPolicy}
 FAQ: ${profile.frequentlyAskedQuestions}
 Taxes: ${settings.pricing.taxNote}
 Visiting hours for site visits and calls: ${settings.automation.visitingHours.start} to ${settings.automation.visitingHours.end} India time.
-Booking terms: ${describeAdvancePolicy(settings.payments)} Unpaid holds lapse after ${settings.payments.holdMinutes} minutes.
+Booking terms: ${describeAdvancePolicy(settings.payments)} Unpaid holds lapse after ${describeDuration(settings.payments.holdMinutes)}.
 
 ROOM TYPES (prices only through tools)
 ${roomLines.length > 0 ? roomLines.join("\n") : "- No rooms are set up. Hand off room enquiries."}

@@ -538,7 +538,7 @@ function CatalogEditor({ catalog, update }: { catalog: Catalog; update: (change:
         </button>
       </Section>
 
-      <Section title="Special dates" description="Multiply prices on peak dates (New Year, Diwali, wedding season). Untick 'discounts allowed' to stop all negotiation on those dates. The end date is not included.">
+      <Section title="Special dates" description="Multiply prices on peak dates (New Year, Diwali, wedding season). Untick 'discounts allowed' to stop all negotiation on those dates. 'Min rooms for discount' lets only bigger room bookings get a discount (1 = any booking, not used for events). The end date is not included.">
         <div className="table-scroll">
           <table className="data-table compact">
             <thead>
@@ -549,6 +549,7 @@ function CatalogEditor({ catalog, update }: { catalog: Catalog; update: (change:
                 <th>Until (not included)</th>
                 <th>× Price</th>
                 <th>Discounts allowed</th>
+                <th>Min rooms for discount</th>
                 <th />
               </tr>
             </thead>
@@ -569,6 +570,7 @@ function CatalogEditor({ catalog, update }: { catalog: Catalog; update: (change:
                     <input className="number-cell" type="number" step={0.05} value={override.rateMultiplier} onChange={(event) => setOverride(index, "rateMultiplier", Number(event.target.value))} />
                   </td>
                   <td>{cell(override, "allowDiscount", (value) => setOverride(index, "allowDiscount", value), "checkbox")}</td>
+                  <td>{cell(override, "minRoomsForDiscount", (value) => setOverride(index, "minRoomsForDiscount", value), "number")}</td>
                   <td>
                     <button className="small-button danger" onClick={() => update((draft) => void draft.priceOverrides.splice(index, 1))}>
                       Remove
@@ -582,7 +584,7 @@ function CatalogEditor({ catalog, update }: { catalog: Catalog; update: (change:
         <button
           onClick={() =>
             update((draft) =>
-              draft.priceOverrides.push({ label: "Peak date", appliesTo: "all", startDate: "2027-01-01", endDateExclusive: "2027-01-02", rateMultiplier: 1.25, allowDiscount: true }),
+              draft.priceOverrides.push({ label: "Peak date", appliesTo: "all", startDate: "2027-01-01", endDateExclusive: "2027-01-02", rateMultiplier: 1.25, allowDiscount: true, minRoomsForDiscount: 1 }),
             )
           }
         >

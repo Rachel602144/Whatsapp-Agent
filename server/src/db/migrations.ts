@@ -256,6 +256,13 @@ create table processed_webhook_events (
 );
 `,
   },
+  {
+    name: "002_minimum_rooms_for_discount",
+    sql: `
+alter table price_overrides
+  add column min_rooms_for_discount integer not null default 1 check (min_rooms_for_discount >= 1);
+`,
+  },
 ];
 
 export async function runMigrations(database: Database): Promise<string[]> {

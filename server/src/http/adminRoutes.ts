@@ -79,6 +79,7 @@ const priceOverrideInput = z
     endDateExclusive: dateString,
     rateMultiplier: z.number().gt(0).max(10),
     allowDiscount: z.boolean(),
+    minRoomsForDiscount: z.number().int().min(1).max(100).default(1),
   })
   .refine((override) => override.endDateExclusive > override.startDate, "endDateExclusive must be after startDate");
 
@@ -461,9 +462,17 @@ export function createAdminRouter(app: AppContext): Router {
       await transaction.query("delete from price_overrides");
       for (const override of input.priceOverrides) {
         await transaction.query(
-          `insert into price_overrides (label, applies_to, start_date, end_date_exclusive, rate_multiplier, allow_discount)
-           values ($1, $2, $3, $4, $5, $6)`,
-          [override.label, override.appliesTo, override.startDate, override.endDateExclusive, override.rateMultiplier, override.allowDiscount],
+          `insert into price_overrides (label, applies_to, start_date, end_date_exclusive, rate_multiplier, allow_discount, min_rooms_for_discount)
+           values ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            override.label,
+            override.appliesTo,
+            override.startDate,
+            override.endDateExclusive,
+            override.rateMultiplier,
+            override.allowDiscount,
+            override.minRoomsForDiscount,
+          ],
         );
       }
     });

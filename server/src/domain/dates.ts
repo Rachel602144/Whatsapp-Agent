@@ -137,3 +137,12 @@ export function isWithinCustomerServiceWindow(lastInboundAt: Date | null, now: D
   const elapsed = now.getTime() - lastInboundAt.getTime();
   return elapsed >= 0 && elapsed < CUSTOMER_SERVICE_WINDOW_MILLISECONDS - safetyMarginMinutes * 60 * 1000;
 }
+
+/** "45 minutes", "24 hours", "1 hour 30 minutes". */
+export function describeDuration(totalMinutes: number): string {
+  const count = (value: number, unit: string) => `${value} ${unit}${value === 1 ? "" : "s"}`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) return count(minutes, "minute");
+  return minutes === 0 ? count(hours, "hour") : `${count(hours, "hour")} ${count(minutes, "minute")}`;
+}

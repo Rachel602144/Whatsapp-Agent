@@ -51,6 +51,8 @@ export interface PriceOverride {
   endDateExclusive: string;
   rateMultiplier: number;
   allowDiscount: boolean;
+  /** Room stays on these dates can only be discounted when booking at least this many rooms. 1 means no limit. */
+  minRoomsForDiscount: number;
 }
 
 export interface Catalog {
@@ -108,6 +110,7 @@ interface PriceOverrideRow {
   end_date_exclusive: string;
   rate_multiplier: number;
   allow_discount: boolean;
+  min_rooms_for_discount: number;
 }
 
 export function mapRoomTypeRow(row: RoomTypeRow): RoomType {
@@ -165,6 +168,7 @@ export function mapPriceOverrideRow(row: PriceOverrideRow): PriceOverride {
     endDateExclusive: row.end_date_exclusive,
     rateMultiplier: row.rate_multiplier,
     allowDiscount: row.allow_discount,
+    minRoomsForDiscount: row.min_rooms_for_discount,
   };
 }
 

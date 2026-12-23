@@ -169,5 +169,14 @@ describe("HTTP API and webhooks", () => {
       { name: "Pool Villa", weekday_rate_rupees: 9000 },
       { name: "Family Suite", weekday_rate_rupees: 4800 },
     ]);
+
+    const specialDate = { label: "New Year", appliesTo: "rooms", startDate: "2026-12-31", endDateExclusive: "2027-01-01", rateMultiplier: 2, allowDiscount: true };
+    const saveSpecialDate = (fields: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/catalog`, { method: "PUT", headers, body: JSON.stringify({ ...catalog, priceOverrides: [{ ...specialDate, ...fields }] }) });
+    const withMinimum = await saveSpecialDate({ minRoomsForDiscount: 4 });
+    expect(await withMinimum.json()).toMatchObject({ priceOverrides: [{ allowDiscount: true, minRoomsForDiscount: 4 }] });
+    // An older dashboard that doesn't send the field still saves, with no room limit.
+    expect(await (await saveSpecialDate({})).json()).toMatchObject({ priceOverrides: [{ minRoomsForDiscount: 1 }] });
+    expect((await saveSpecialDate({ minRoomsForDiscount: 0 })).status).toBe(400);
   });
 });

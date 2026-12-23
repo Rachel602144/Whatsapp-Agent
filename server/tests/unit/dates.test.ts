@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addDays,
   dayOfWeek,
+  describeDuration,
   formatDateForGuests,
   isValidDateString,
   isWithinCustomerServiceWindow,
@@ -52,6 +53,13 @@ describe("date helpers", () => {
   it("formats dates for guests without shifting the day", () => {
     expect(formatDateForGuests("2027-02-14")).toContain("14");
     expect(formatDateForGuests("2027-02-14")).toContain("Feb");
+  });
+
+  it("writes durations the way people say them", () => {
+    expect(describeDuration(45)).toBe("45 minutes");
+    expect(describeDuration(60)).toBe("1 hour");
+    expect(describeDuration(90)).toBe("1 hour 30 minutes");
+    expect(describeDuration(1440)).toBe("24 hours");
   });
 
   it("moves unprompted messages out of night-time quiet hours (9 PM to 9 AM India time)", () => {

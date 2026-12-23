@@ -20,7 +20,7 @@ export type PricingResult = { ok: true; quote: PricedQuote } | { ok: false; reas
 
 export const MAXIMUM_NIGHTS_PER_STAY = 30;
 
-/** Overrides covering a date. Several can apply. The highest multiplier wins and any "no discount" flag sticks. */
+/** Overrides covering a date. Several can apply. The highest multiplier and the strictest discount rule win. */
 export function findApplicableOverrides(
   overrides: readonly PriceOverride[],
   dateString: string,
@@ -34,11 +34,19 @@ export function findApplicableOverrides(
   );
 }
 
-function combinedOverride(applicable: readonly PriceOverride[]): { multiplier: number; allowDiscount: boolean; labels: string[] } {
-  if (applicable.length === 0) return { multiplier: 1, allowDiscount: true, labels: [] };
+interface CombinedOverride {
+  multiplier: number;
+  allowDiscount: boolean;
+  minRoomsForDiscount: number;
+  labels: string[];
+}
+
+function combinedOverride(applicable: readonly PriceOverride[]): CombinedOverride {
+  if (applicable.length === 0) return { multiplier: 1, allowDiscount: true, minRoomsForDiscount: 1, labels: [] };
   return {
     multiplier: Math.max(...applicable.map((override) => override.rateMultiplier)),
     allowDiscount: applicable.every((override) => override.allowDiscount),
+    minRoomsForDiscount: Math.max(...applicable.map((override) => override.minRoomsForDiscount)),
     labels: applicable.map((override) => override.label),
   };
 }
@@ -86,14 +94,16 @@ export function priceRoomStay(request: RoomStayRequest): PricingResult {
 
   const lineItems: PriceLineItem[] = [];
   const notes: string[] = [];
-  let discountAllowed = true;
+  let everyNightAllowsDiscount = true;
+  let minRoomsForDiscount = 1;
   const overrideLabelsUsed = new Set<string>();
 
   for (const night of nights) {
     const isWeekendNight = request.weekendNights.includes(dayOfWeek(night));
     const baseRate = isWeekendNight ? roomType.weekendRateRupees : roomType.weekdayRateRupees;
     const override = combinedOverride(findApplicableOverrides(request.overrides, night, "rooms"));
-    if (!override.allowDiscount) discountAllowed = false;
+    if (!override.allowDiscount) everyNightAllowsDiscount = false;
+    minRoomsForDiscount = Math.max(minRoomsForDiscount, override.minRoomsForDiscount);
     override.labels.forEach((label) => overrideLabelsUsed.add(label));
     const nightlyRoomRate = Math.round(baseRate * override.multiplier);
     const rateKind = override.labels.length > 0 ? override.labels.join(", ") : isWeekendNight ? "weekend rate" : "weekday rate";
@@ -119,7 +129,12 @@ export function priceRoomStay(request: RoomStayRequest): PricingResult {
   if (overrideLabelsUsed.size > 0) {
     notes.push(`Special pricing applies: ${[...overrideLabelsUsed].join(", ")}.`);
   }
-  if (!discountAllowed) notes.push("No discount is allowed for these dates.");
+  const discountAllowed = everyNightAllowsDiscount && roomsCount >= minRoomsForDiscount;
+  if (!everyNightAllowsDiscount) {
+    notes.push("No discount is allowed for these dates.");
+  } else if (!discountAllowed) {
+    notes.push(`No discount is allowed for these dates unless at least ${minRoomsForDiscount} rooms are booked together.`);
+  }
 
   const listTotalRupees = lineItems.reduce((sum, item) => sum + item.amountRupees, 0);
   return { ok: true, quote: { lineItems, listTotalRupees, discountAllowed, notes } };

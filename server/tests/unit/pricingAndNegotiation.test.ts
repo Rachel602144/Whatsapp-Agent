@@ -51,6 +51,7 @@ const newYearsEve: PriceOverride = {
   endDateExclusive: "2027-01-01",
   rateMultiplier: 1.5,
   allowDiscount: false,
+  minRoomsForDiscount: 1,
 };
 
 describe("room stay pricing", () => {
@@ -102,6 +103,43 @@ describe("room stay pricing", () => {
     // 31 Dec 2026 is a Thursday: weekday rate 4500 × 1.5 = 6750 per room.
     expect(result.quote.listTotalRupees).toBe(2 * 6750);
     expect(result.quote.discountAllowed).toBe(false);
+  });
+
+  it("allows a discount on a special date only from the minimum number of rooms", () => {
+    const groupOnly: PriceOverride = { ...newYearsEve, allowDiscount: true, minRoomsForDiscount: 4 };
+    const stay = (roomsCount: number, checkInDate = "2026-12-31", checkOutDate = "2027-01-01") => {
+      const result = priceRoomStay({
+        roomType: { ...luxuryRoom, totalRooms: 4 },
+        checkInDate,
+        checkOutDate,
+        roomsCount,
+        adults: 2 * roomsCount,
+        chargeableChildren: 0,
+        weekendNights: [5, 6],
+        overrides: [groupOnly],
+      });
+      if (!result.ok) throw new Error(result.reason);
+      return result.quote;
+    };
+    expect(stay(1).discountAllowed).toBe(false);
+    expect(stay(3).discountAllowed).toBe(false);
+    expect(stay(3).notes.join(" ")).toContain("at least 4 rooms");
+    expect(stay(4).discountAllowed).toBe(true);
+    expect(stay(4).notes.join(" ")).not.toContain("No discount");
+    // A longer stay that includes the special night follows the same rule. A stay outside it doesn't.
+    expect(stay(3, "2026-12-30", "2027-01-01").discountAllowed).toBe(false);
+    expect(stay(1, "2026-12-29", "2026-12-31").discountAllowed).toBe(true);
+    // A fully blocked date stays blocked for any number of rooms.
+    expect(priceRoomStay({
+      roomType: { ...luxuryRoom, totalRooms: 4 },
+      checkInDate: "2026-12-31",
+      checkOutDate: "2027-01-01",
+      roomsCount: 4,
+      adults: 8,
+      chargeableChildren: 0,
+      weekendNights: [5, 6],
+      overrides: [{ ...groupOnly, allowDiscount: false }],
+    })).toMatchObject({ ok: true, quote: { discountAllowed: false } });
   });
 
   it("rejects parties that don't fit", () => {

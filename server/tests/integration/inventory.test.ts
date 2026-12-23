@@ -10,6 +10,8 @@ import { findRoomType } from "../../src/domain/catalog.js";
 import { upsertContactFromWhatsAppIdentity } from "../../src/domain/contacts.js";
 import { confirmPaymentReceived, createPaymentRequestForBooking, expireHeldBookingIfUnpaid } from "../../src/payments/paymentService.js";
 import { loadSettings } from "../../src/domain/settings.js";
+import { runJob } from "../../src/jobs/jobHandlers.js";
+import type { ScheduledJob } from "../../src/jobs/jobQueue.js";
 import type { TestHarness } from "./harness.js";
 import { createTestHarness } from "./harness.js";
 
@@ -95,6 +97,23 @@ describe("inventory and holds", () => {
     expect(outcome).toMatchObject({ outcome: "applied", resultingStatus: "confirmed", inventoryConflict: false });
     available = await getRoomAvailability(harness.database, "2026-12-24", "2026-12-26", harness.now());
     expect(available.find((entry) => entry.roomTypeId === 2)?.availableRooms).toBe(0);
+  });
+
+  it("tells the team when a hold lapses and they collect the money themselves", async () => {
+    await harness.updateSettings((settings) => void (settings.payments.mode = "off"));
+    const contact = await guest("919800000022");
+    const quote = await villaQuote(contact.id, 1);
+    const held = await hold(contact.id, quote.id);
+    if (!held.ok) throw new Error(held.reason);
+    const job = { jobType: "hold_expiry", referenceId: held.booking.id, contactId: contact.id } as ScheduledJob;
+    const releasedAlerts = () => harness.database.query<{ title: string }>("select title from team_alerts where title like 'Hold released%'");
+
+    expect(await runJob(harness.app, job)).toContain("skipped");
+    expect((await releasedAlerts()).rows).toHaveLength(0);
+
+    harness.advanceMinutes(61);
+    expect(await runJob(harness.app, job)).toBe("hold expired");
+    expect((await releasedAlerts()).rows).toEqual([{ title: `Hold released: booking #${held.booking.id}` }]);
   });
 
   it("keeps a late-paid booking non-blocking when someone else took the rooms, and alerts the team", async () => {
