@@ -21,11 +21,20 @@ const OPENROUTER_MAXIMUM_OUTPUT_TOKENS = 2048;
  * because the fallback's free daily quota is small. Longer waits (daily limit reached) go straight to the fallback.
  */
 const GROQ_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS = 60_000;
+const GROQ_EXTRA_MODEL_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS = 10_000;
 const OPENROUTER_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS = 10_000;
 
 /** Groq models that accept reasoning_effort low / medium / high. Any other model rejects it with a 400. */
 function groqModelAcceptsReasoningEffort(model: string): boolean {
   return model.startsWith("openai/gpt-oss") || model === "qwen/qwen3.8-27b";
+}
+
+function groqReasoningFields(config: AppConfig, model: string): Record<string, unknown> {
+  if (!groqModelAcceptsReasoningEffort(model)) return {};
+  // "low" saves tokens but made gpt-oss-120b skip quotes and ignore the rules in testing. "medium" is Groq's default.
+  const effort = { reasoning_effort: config.groq.reasoningEffort };
+  // Qwen needs hidden or parsed reasoning when it calls tools. gpt-oss rejects this field.
+  return model.startsWith("qwen/") ? { ...effort, reasoning_format: "hidden" } : effort;
 }
 
 export const API_KEY_VARIABLE_NAMES: Record<AiProviderName, string> = {
@@ -46,6 +55,24 @@ export function aiProviderLabel(config: AppConfig, provider: AiProviderName): st
   return `openrouter (${config.openRouter.model})`;
 }
 
+function buildGroqClient(config: AppConfig, model: string, maximumWait: number, options: ProviderClientOptions): NamedLlmClient | null {
+  if (!config.groq.apiKey) return null;
+  return {
+    label: `groq (${model})`,
+    client: createOpenAiCompatibleLlmClient({
+      providerName: "groq",
+      baseUrl: GROQ_BASE_URL,
+      apiKey: config.groq.apiKey,
+      model,
+      outputTokenLimitField: "max_completion_tokens",
+      maximumOutputTokens: GROQ_MAXIMUM_OUTPUT_TOKENS,
+      maximumRateLimitWaitMilliseconds: maximumWait,
+      extraRequestFields: groqReasoningFields(config, model),
+      fetchImplementation: options.fetchImplementation,
+    }),
+  };
+}
+
 export interface ProviderClientOptions {
   fetchImplementation?: typeof fetch;
 }
@@ -59,24 +86,7 @@ export function buildAiProviderClient(config: AppConfig, provider: AiProviderNam
     return { label, client: createAnthropicLlmClient(config.anthropic.apiKey) };
   }
 
-  if (provider === "groq") {
-    if (!config.groq.apiKey) return null;
-    return {
-      label,
-      client: createOpenAiCompatibleLlmClient({
-        providerName: "groq",
-        baseUrl: GROQ_BASE_URL,
-        apiKey: config.groq.apiKey,
-        model: config.groq.model,
-        outputTokenLimitField: "max_completion_tokens",
-        maximumOutputTokens: GROQ_MAXIMUM_OUTPUT_TOKENS,
-        maximumRateLimitWaitMilliseconds: GROQ_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS,
-        // "low" saves tokens but made gpt-oss-120b skip quotes and ignore the rules in testing. "medium" is Groq's default.
-        extraRequestFields: groqModelAcceptsReasoningEffort(config.groq.model) ? { reasoning_effort: config.groq.reasoningEffort } : {},
-        fetchImplementation: options.fetchImplementation,
-      }),
-    };
-  }
+  if (provider === "groq") return buildGroqClient(config, config.groq.model, GROQ_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS, options);
 
   if (!config.openRouter.apiKey) return null;
   return {
@@ -100,17 +110,30 @@ export function buildAiProviderClient(config: AppConfig, provider: AiProviderNam
   };
 }
 
+/**
+ * Every AI service that has a key, in the order they are tried: the main one, Groq's extra models, then the fallback.
+ * When Groq itself is the fallback, its extra models come after it.
+ */
+export function buildAiServices(config: AppConfig, options: ProviderClientOptions = {}): NamedLlmClient[] {
+  const providers = [config.ai.provider, ...(config.ai.fallbackProvider ? [config.ai.fallbackProvider] : [])];
+  return providers.flatMap((provider) => {
+    const service = buildAiProviderClient(config, provider, options);
+    if (!service) return [];
+    if (provider !== "groq") return [service];
+    const extras = config.groq.extraModels.flatMap(
+      (model) => buildGroqClient(config, model, GROQ_EXTRA_MODEL_MAXIMUM_RATE_LIMIT_WAIT_MILLISECONDS, options) ?? [],
+    );
+    return [service, ...extras];
+  });
+}
+
 /** One line for logs and the dashboard, for example "groq (openai/gpt-oss-120b), fallback openrouter (...)". */
 export function describeAiConfiguration(config: AppConfig): string {
-  const mainConfigured = isAiProviderConfigured(config, config.ai.provider);
-  const fallbackProvider = config.ai.fallbackProvider;
-  const fallbackConfigured = fallbackProvider !== null && isAiProviderConfigured(config, fallbackProvider);
-  if (mainConfigured && fallbackConfigured) {
-    return `${aiProviderLabel(config, config.ai.provider)}, fallback ${aiProviderLabel(config, fallbackProvider)}`;
-  }
-  if (mainConfigured) return aiProviderLabel(config, config.ai.provider);
-  if (fallbackConfigured) return `${aiProviderLabel(config, fallbackProvider)} only (the main service has no key)`;
-  return "none";
+  const labels = buildAiServices(config).map((service) => service.label);
+  if (labels.length === 0) return "none";
+  const [first, ...fallbacks] = labels;
+  const description = fallbacks.length > 0 ? `${first}, fallback ${fallbacks.join(", ")}` : first!;
+  return isAiProviderConfigured(config, config.ai.provider) ? description : `${description} only (the main service has no key)`;
 }
 
 export interface AiSetup {
@@ -122,26 +145,19 @@ export interface AiSetup {
 
 export function createLlmClientFromConfig(config: AppConfig, logger: Logger, options: ProviderClientOptions = {}): AiSetup {
   const warnings: string[] = [];
-  const primary = buildAiProviderClient(config, config.ai.provider, options);
-  if (!primary) {
-    warnings.push(`${API_KEY_VARIABLE_NAMES[config.ai.provider]} is not set, so the main AI service (${config.ai.provider}) can't be used.`);
+  const { provider, fallbackProvider } = config.ai;
+  if (!isAiProviderConfigured(config, provider)) {
+    warnings.push(`${API_KEY_VARIABLE_NAMES[provider]} is not set, so the main AI service (${provider}) can't be used.`);
   }
-
-  const fallbackProvider = config.ai.fallbackProvider;
-  const fallback = fallbackProvider ? buildAiProviderClient(config, fallbackProvider, options) : null;
-  if (fallbackProvider && !fallback) {
-    warnings.push(`${API_KEY_VARIABLE_NAMES[fallbackProvider]} is not set, so there is no fallback AI service.`);
+  if (fallbackProvider && !isAiProviderConfigured(config, fallbackProvider)) {
+    warnings.push(`${API_KEY_VARIABLE_NAMES[fallbackProvider]} is not set, so ${fallbackProvider} can't be used as the fallback AI service.`);
   }
-  if (fallbackProvider === "openrouter" && fallback && config.openRouter.dataCollection === "allow") {
-    warnings.push("OPENROUTER_DATA_COLLECTION=allow: OpenRouter may send chats to providers that store or train on them. Use this for testing only.");
-  }
-  if (config.ai.provider === "openrouter" && primary && config.openRouter.dataCollection === "allow") {
+  const usesOpenRouter = [provider, fallbackProvider].includes("openrouter") && isAiProviderConfigured(config, "openrouter");
+  if (usesOpenRouter && config.openRouter.dataCollection === "allow") {
     warnings.push("OPENROUTER_DATA_COLLECTION=allow: OpenRouter may send chats to providers that store or train on them. Use this for testing only.");
   }
 
-  const description = describeAiConfiguration(config);
-  if (primary && fallback) return { llmClient: createFallbackLlmClient(primary, fallback, logger), description, warnings };
-  if (primary) return { llmClient: primary.client, description, warnings };
-  if (fallback) return { llmClient: fallback.client, description, warnings };
-  return { llmClient: null, description, warnings };
+  const services = buildAiServices(config, options);
+  const llmClient = services.length > 1 ? createFallbackLlmClient(services, logger) : (services[0]?.client ?? null);
+  return { llmClient, description: describeAiConfiguration(config), warnings };
 }

@@ -159,8 +159,10 @@ describe("agent running on an OpenAI-compatible service (Groq / OpenRouter)", ()
 
   it("answers through OpenRouter when Groq is rate limited", async () => {
     harness.app.llmClient = createFallbackLlmClient(
-      { label: "groq (openai/gpt-oss-120b)", client: createOpenAiCompatibleLlmClient(groqSettings(fake.baseUrl)) },
-      { label: "openrouter (google/gemma-4-31b-it:free)", client: createOpenAiCompatibleLlmClient(openRouterSettings(fake.baseUrl)) },
+      [
+        { label: "groq (openai/gpt-oss-120b)", client: createOpenAiCompatibleLlmClient(groqSettings(fake.baseUrl)) },
+        { label: "openrouter (google/gemma-4-31b-it:free)", client: createOpenAiCompatibleLlmClient(openRouterSettings(fake.baseUrl)) },
+      ],
       silentLogger,
     );
     fake.enqueue("/groq/v1/chat/completions", { status: 429, body: { error: { message: "Rate limit reached for model openai/gpt-oss-120b", type: "tokens" } } });
@@ -178,8 +180,10 @@ describe("agent running on an OpenAI-compatible service (Groq / OpenRouter)", ()
 
   it("hands the guest to the team when both services keep failing", async () => {
     harness.app.llmClient = createFallbackLlmClient(
-      { label: "groq (openai/gpt-oss-120b)", client: createOpenAiCompatibleLlmClient(groqSettings(fake.baseUrl)) },
-      { label: "openrouter (google/gemma-4-31b-it:free)", client: createOpenAiCompatibleLlmClient(openRouterSettings(fake.baseUrl)) },
+      [
+        { label: "groq (openai/gpt-oss-120b)", client: createOpenAiCompatibleLlmClient(groqSettings(fake.baseUrl)) },
+        { label: "openrouter (google/gemma-4-31b-it:free)", client: createOpenAiCompatibleLlmClient(openRouterSettings(fake.baseUrl)) },
+      ],
       silentLogger,
     );
     const rateLimited = { status: 429, body: { error: { message: "Rate limit reached" } } };
@@ -196,7 +200,7 @@ describe("agent running on an OpenAI-compatible service (Groq / OpenRouter)", ()
     const contact = await harness.database.query<{ handoff_open: boolean }>("select handoff_open from contacts where phone_number = $1", [GUEST_PHONE]);
     expect(contact.rows[0]?.handoff_open).toBe(true);
     const alerts = await harness.database.query<{ title: string; details: string }>("select title, details from team_alerts where alert_type = 'handoff'");
-    expect(alerts.rows.at(-1)?.details).toContain("Both AI services failed");
+    expect(alerts.rows.at(-1)?.details).toContain("All AI services failed");
     expect(sentTexts(harness.transport, GUEST_PHONE)).toEqual([]);
   });
 });

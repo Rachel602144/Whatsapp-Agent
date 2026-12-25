@@ -329,7 +329,7 @@ describe("fallback", () => {
         return okResponse;
       },
     };
-    const client = createFallbackLlmClient({ label: "groq", client: main }, { label: "openrouter", client: backup }, silentLogger);
+    const client = createFallbackLlmClient([{ label: "groq", client: main }, { label: "openrouter", client: backup }], silentLogger);
     const response = await client.createMessage(conversationRequest());
     expect(response.content[0]).toMatchObject({ text: "from main" });
     expect(fallbackCalls).toBe(0);
@@ -343,17 +343,17 @@ describe("fallback", () => {
         return okResponse;
       },
     };
-    const client = createFallbackLlmClient({ label: "groq", client: failing }, { label: "openrouter", client: backup }, silentLogger);
+    const client = createFallbackLlmClient([{ label: "groq", client: failing }, { label: "openrouter", client: backup }], silentLogger);
     const response = await client.createMessage(conversationRequest());
     expect(response.content[0]).toMatchObject({ text: "from fallback" });
     expect(received[0]!.messages).toHaveLength(3);
   });
 
-  it("names both failures when both services fail", async () => {
+  it("names every failure when all services fail", async () => {
     const alsoFailing: LlmClient = { createMessage: async () => Promise.reject(new Error("openrouter (HTTP 503): no endpoints")) };
-    const client = createFallbackLlmClient({ label: "groq (gpt)", client: failing }, { label: "openrouter (gemma)", client: alsoFailing }, silentLogger);
+    const client = createFallbackLlmClient([{ label: "groq (gpt)", client: failing }, { label: "openrouter (gemma)", client: alsoFailing }], silentLogger);
     await expect(client.createMessage(conversationRequest())).rejects.toThrow(
-      "Both AI services failed. groq (gpt): groq (HTTP 429): Rate limit reached | openrouter (gemma): openrouter (HTTP 503): no endpoints",
+      "All AI services failed. groq (gpt): groq (HTTP 429): Rate limit reached | openrouter (gemma): openrouter (HTTP 503): no endpoints",
     );
   });
 });
@@ -381,6 +381,7 @@ describe("AI configuration", () => {
       AI_PROVIDER: "groq",
       AI_FALLBACK_PROVIDER: "openrouter",
       GROQ_API_KEY: "gsk_test",
+      GROQ_EXTRA_MODELS: "none",
       OPENROUTER_API_KEY: "sk-or-test",
       PUBLIC_BASE_URL: "https://bot.example.com",
     });
@@ -404,6 +405,28 @@ describe("AI configuration", () => {
     expect(openRouterCall!.url).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(openRouterCall!.body).toMatchObject({ model: "google/gemma-4-31b-it:free", max_tokens: 2048, provider: { data_collection: "deny" } });
     expect(openRouterCall!.headers["HTTP-Referer"]).toBe("https://bot.example.com");
+  });
+
+  it("tries Groq's extra models, each with its own free quota, before OpenRouter", async () => {
+    const config = parseConfig({ ...baseEnvironment, AI_PROVIDER: "groq", AI_FALLBACK_PROVIDER: "openrouter", GROQ_API_KEY: "gsk_test", OPENROUTER_API_KEY: "sk-or-test" });
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const fetchImplementation = (async (url: string | URL | Request, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      if (String(url).includes("groq")) return Response.json({ error: { message: "Daily limit reached. Please try again in 3h2m." } }, { status: 429, headers: { "retry-after": "10920" } });
+      return Response.json({ choices: [{ message: { content: "Namaste!" }, finish_reason: "stop" }] });
+    }) as typeof fetch;
+    const setup = createLlmClientFromConfig(config, silentLogger, { fetchImplementation });
+    expect(setup.description).toBe("groq (openai/gpt-oss-120b), fallback groq (qwen/qwen3.8-27b), groq (openai/gpt-oss-20b), openrouter (google/gemma-4-31b-it:free)");
+    await setup.llmClient!.createMessage(conversationRequest());
+    expect(sentBodies.map((body) => body.model)).toEqual(["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "google/gemma-4-31b-it:free"]);
+    expect(sentBodies.map((body) => body.reasoning_format)).toEqual([undefined, "hidden", undefined, undefined]);
+  });
+
+  it("reads the list of extra Groq models and never repeats the main one", () => {
+    const extraModels = (value: string) => parseConfig({ ...baseEnvironment, GROQ_EXTRA_MODELS: value }).groq.extraModels;
+    expect(extraModels(" a , b,a,openai/gpt-oss-120b ")).toEqual(["a", "b"]);
+    expect(extraModels("none")).toEqual([]);
+    expect(extraModels("")).toEqual(["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]);
   });
 
   it("sends the configured reasoning effort to Groq models that accept it", async () => {
@@ -434,12 +457,12 @@ describe("AI configuration", () => {
 
   it("warns about missing keys and risky data settings, and still runs on what is available", () => {
     const missingFallbackKey = createLlmClientFromConfig(
-      parseConfig({ ...baseEnvironment, AI_PROVIDER: "groq", AI_FALLBACK_PROVIDER: "openrouter", GROQ_API_KEY: "gsk_test" }),
+      parseConfig({ ...baseEnvironment, AI_PROVIDER: "groq", AI_FALLBACK_PROVIDER: "openrouter", GROQ_API_KEY: "gsk_test", GROQ_EXTRA_MODELS: "none" }),
       silentLogger,
     );
     expect(missingFallbackKey.llmClient).not.toBeNull();
     expect(missingFallbackKey.description).toBe("groq (openai/gpt-oss-120b)");
-    expect(missingFallbackKey.warnings).toEqual(["OPENROUTER_API_KEY is not set, so there is no fallback AI service."]);
+    expect(missingFallbackKey.warnings).toEqual(["OPENROUTER_API_KEY is not set, so openrouter can't be used as the fallback AI service."]);
 
     const fallbackOnly = createLlmClientFromConfig(
       parseConfig({ ...baseEnvironment, AI_PROVIDER: "groq", AI_FALLBACK_PROVIDER: "openrouter", OPENROUTER_API_KEY: "sk-or", OPENROUTER_DATA_COLLECTION: "allow" }),

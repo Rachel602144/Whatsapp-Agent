@@ -39,6 +39,7 @@ const environmentSchema = z.object({
 
   GROQ_API_KEY: optionalNonEmptyString,
   GROQ_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default("openai/gpt-oss-120b")),
+  GROQ_EXTRA_MODELS: z.preprocess(emptyToUndefined, z.string().default("qwen/qwen3.8-27b,openai/gpt-oss-20b")),
   GROQ_REASONING_EFFORT: z.preprocess(emptyToUndefined, z.enum(["low", "medium", "high"]).default("medium")),
 
   OPENROUTER_API_KEY: optionalNonEmptyString,
@@ -79,6 +80,8 @@ export interface AppConfig {
   groq: {
     apiKey: string | null;
     model: string;
+    /** Tried in this order when the main model fails. Groq limits each model separately, so each one adds its own free quota. */
+    extraModels: string[];
     /** How much the model thinks before answering. Higher follows rules better but uses more tokens and time. */
     reasoningEffort: "low" | "medium" | "high";
   };
@@ -101,6 +104,12 @@ export function loadDotEnvFileIfPresent(filePath = ".env"): void {
   if (existsSync(filePath)) {
     process.loadEnvFile(filePath);
   }
+}
+
+/** "a, b" as a list without repeats. "none" means no models. */
+function parseModelList(value: string): string[] {
+  const models = value.split(",").map((model) => model.trim());
+  return [...new Set(models)].filter((model) => model !== "" && model !== "none");
 }
 
 export function parseConfig(environment: NodeJS.ProcessEnv): AppConfig {
@@ -176,6 +185,7 @@ export function parseConfig(environment: NodeJS.ProcessEnv): AppConfig {
     groq: {
       apiKey: values.GROQ_API_KEY ?? null,
       model: values.GROQ_MODEL,
+      extraModels: parseModelList(values.GROQ_EXTRA_MODELS).filter((model) => model !== values.GROQ_MODEL),
       reasoningEffort: values.GROQ_REASONING_EFFORT,
     },
     openRouter: {

@@ -1,11 +1,13 @@
 /**
  * npm run ai:check
  *
- * Sends one tiny request to the main AI service and to the fallback, and reports whether each one
- * answered with a tool call (the bot can't work without tool calling). Uses one request per service.
+ * Sends one tiny request to every AI model the bot is set up to use, and reports whether each one
+ * answered with a tool call (the bot can't work without tool calling). Uses one request per model.
  */
-import { loadDotEnvFileIfPresent, parseConfig, type AiProviderName } from "../config.js";
-import { API_KEY_VARIABLE_NAMES, aiProviderLabel, buildAiProviderClient } from "./llmClientFactory.js";
+import { loadDotEnvFileIfPresent, parseConfig } from "../config.js";
+import { silentLogger } from "../logger.js";
+import type { NamedLlmClient } from "./fallbackLlmClient.js";
+import { buildAiServices, createLlmClientFromConfig } from "./llmClientFactory.js";
 import type { LlmRequest } from "./llmClient.js";
 
 const connectionTestRequest = (model: string): LlmRequest => ({
@@ -22,28 +24,20 @@ const connectionTestRequest = (model: string): LlmRequest => ({
   messages: [{ role: "user", content: "Run the connection test." }],
 });
 
-async function checkService(role: "Main" | "Fallback", provider: AiProviderName): Promise<boolean> {
-  loadDotEnvFileIfPresent();
-  const config = parseConfig(process.env);
-  const label = aiProviderLabel(config, provider);
-  const service = buildAiProviderClient(config, provider);
-  if (!service) {
-    console.log(`${role}: ${label}: SKIPPED, ${API_KEY_VARIABLE_NAMES[provider]} is not set`);
-    return false;
-  }
+async function checkService(service: NamedLlmClient, model: string): Promise<boolean> {
   const startedAt = Date.now();
   try {
-    const response = await service.client.createMessage(connectionTestRequest(config.anthropic.model));
+    const response = await service.client.createMessage(connectionTestRequest(model));
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
     const calledTool = response.content.some((block) => block.type === "tool_use" && block.name === "confirm_connection");
     if (calledTool) {
-      console.log(`${role}: ${label}: OK, tool calling works (${seconds} s)`);
+      console.log(`${service.label}: OK, tool calling works (${seconds} s)`);
       return true;
     }
-    console.log(`${role}: ${label}: PROBLEM, it answered (${seconds} s) but did not call the tool. The bot needs tool calling, so pick another model.`);
+    console.log(`${service.label}: PROBLEM, it answered (${seconds} s) but did not call the tool. The bot needs tool calling, so pick another model.`);
     return false;
   } catch (error) {
-    console.log(`${role}: ${label}: FAILED, ${error instanceof Error ? error.message : String(error)}`);
+    console.log(`${service.label}: FAILED, ${error instanceof Error ? error.message : String(error)}`);
     return false;
   }
 }
@@ -51,13 +45,12 @@ async function checkService(role: "Main" | "Fallback", provider: AiProviderName)
 async function main(): Promise<void> {
   loadDotEnvFileIfPresent();
   const config = parseConfig(process.env);
-  const mainWorks = await checkService("Main", config.ai.provider);
-  if (config.ai.fallbackProvider) {
-    await checkService("Fallback", config.ai.fallbackProvider);
-  } else {
-    console.log("Fallback: none (AI_FALLBACK_PROVIDER is not set)");
-  }
-  process.exit(mainWorks ? 0 : 1);
+  createLlmClientFromConfig(config, silentLogger).warnings.forEach((warning) => console.log(`WARNING: ${warning}`));
+  const services = buildAiServices(config);
+  const results: boolean[] = [];
+  for (const service of services) results.push(await checkService(service, config.anthropic.model));
+  console.log(`${results.filter(Boolean).length} of ${services.length} AI models work. The bot tries them in this order.`);
+  process.exit(results[0] ? 0 : 1);
 }
 
 main().catch((error: unknown) => {
